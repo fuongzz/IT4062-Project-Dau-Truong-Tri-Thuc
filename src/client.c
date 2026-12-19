@@ -113,6 +113,12 @@ static void show_error(const char *response)
         puts("Phòng chờ đã đầy.");
     else if (strcmp(response, "409 GAME_IN_PROGRESS") == 0)
         puts("Cuộc thi đang diễn ra.");
+    else if (strcmp(response, "500 QUESTION_BANK_UNAVAILABLE") == 0)
+        puts("Không đọc được ngân hàng câu hỏi. Hãy kiểm tra questions.txt trên server.");
+    else if (strcmp(response, "409 STALE_ROUND") == 0 || strcmp(response, "409 ROUND_CLOSED") == 0)
+        puts("Lượt trả lời này đã kết thúc.");
+    else if (strcmp(response, "409 ALREADY_ANSWERED") == 0)
+        puts("Câu trả lời của cậu đã được ghi nhận.");
     else
         printf("Máy chủ trả lời: %s\n", response);
 }
@@ -180,12 +186,42 @@ static void show_lobby(int player_count, int is_host)
     fflush(stdout);
 }
 
+static int show_question(char *line, unsigned int *game_id, unsigned int *round_id)
+{
+    char *fields[9];
+    char *saveptr;
+    strtok_r(line, "\t", &saveptr);
+    for (int i = 0; i < 9; i++)
+    {
+        fields[i] = strtok_r(NULL, "\t", &saveptr);
+        if (fields[i] == NULL)
+            return 0;
+    }
+    if (strtok_r(NULL, "\t", &saveptr) != NULL)
+        return 0;
+
+    *game_id = (unsigned int)strtoul(fields[0], NULL, 10);
+    *round_id = (unsigned int)strtoul(fields[1], NULL, 10);
+    printf("\nCâu hỏi chọn người chơi chính\n%s\n", fields[4]);
+    for (int i = 0; i < 4; i++)
+    {
+        printf("%c. %s\n", 'A' + i, fields[i + 5]);
+    }
+    printf("Thời hạn của lượt: %s giây.\nĐáp án (A–D): ", fields[3]);
+    fflush(stdout);
+    return 1;
+}
+
 static int run_lobby(int client_socket)
 {
-    enum { NONE, LEAVING, STARTING } pending = NONE;
+    enum { NONE, LEAVING, STARTING, ANSWERING } pending = NONE;
     int player_count = 0;
     int is_host = 0;
     int started = 0;
+    int answer_open = 0;
+    unsigned int game_id = 0;
+    unsigned int round_id = 0;
+    unsigned int submitted_round = 0;
     char response[BUFFER_SIZE];
     size_t response_len = 0;
     char input[BUFFER_SIZE];
@@ -200,7 +236,7 @@ static int run_lobby(int client_socket)
         fd_set read_fds;
         FD_ZERO(&read_fds);
         FD_SET(client_socket, &read_fds);
-        if (player_count != 0 && (pending == NONE || started))
+        if (player_count != 0 && pending == NONE)
             FD_SET(STDIN_FILENO, &read_fds);
 
         if (select(client_socket + 1, &read_fds, NULL, NULL, NULL) == -1)
@@ -233,18 +269,59 @@ static int run_lobby(int client_socket)
                     started = 1;
                     pending = NONE;
                 }
+                else if (started && strncmp(response, "QUESTION\t", sizeof("QUESTION\t") - 1) == 0)
+                {
+                    if (!show_question(response, &game_id, &round_id))
+                        return -1;
+                    answer_open = 1;
+                    // Bỏ phần nhập dở của câu cũ nếu đã đọc từ bàn phím.
+                    if (input_len > 0)
+                        input_too_long = 1;
+                }
+                else if (strcmp(response, "SELECTION_RETRY") == 0)
+                {
+                    puts("\nKhông có ai trả lời đúng. Chuyển sang câu hỏi chọn người chơi chính tiếp theo.");
+                }
+                else if (strncmp(response, "ROLE MAIN ", sizeof("ROLE MAIN ") - 1) == 0)
+                {
+                    puts("\nBạn là người chơi chính.");
+                    answer_open = 0;
+                }
+                else if (strncmp(response, "ROLE SECONDARY ", sizeof("ROLE SECONDARY ") - 1) == 0)
+                {
+                    printf("\nBạn là người chơi phụ. Người chơi chính: %s.\n",
+                           response + sizeof("ROLE SECONDARY ") - 1);
+                    answer_open = 0;
+                }
+                else if (strcmp(response, "GAME_WON") == 0)
+                {
+                    puts("\nBạn thắng vì là người chơi duy nhất còn lại.");
+                    answer_open = 0;
+                }
                 else if (strcmp(response, "200 OK") == 0)
                 {
                     if (pending == LEAVING)
                         return 1;
+                    if (pending == ANSWERING)
+                    {
+                        puts("Đã ghi nhận câu trả lời.");
+                        pending = NONE;
+                        if (submitted_round == round_id)
+                            answer_open = 0;
+                    }
                 }
                 else
                 {
                     show_error(response);
+                    if (pending == ANSWERING && submitted_round == round_id &&
+                        (strcmp(response, "409 ROUND_CLOSED") == 0 ||
+                         strcmp(response, "409 ALREADY_ANSWERED") == 0))
+                        answer_open = 0;
                     pending = NONE;
                     if (!started)
                         show_lobby(player_count, is_host);
                 }
+                fflush(stdout);
                 continue;
             }
         }
@@ -255,8 +332,15 @@ static int run_lobby(int client_socket)
         int c = getchar();
         if (c == EOF)
             return 0;
-        if (started)
+        if (started && !answer_open)
+        {
+            if (c == '\n')
+            {
+                input_len = 0;
+                input_too_long = 0;
+            }
             continue;
+        }
         if (c != '\n')
         {
             if (input_len < sizeof(input) - 1)
@@ -267,7 +351,27 @@ static int run_lobby(int client_socket)
         }
 
         input[input_len] = '\0';
-        if (!input_too_long && is_host && strcmp(input, "1") == 0)
+        if (started)
+        {
+            char answer = input[0];
+            if (answer >= 'a' && answer <= 'd')
+                answer = (char)(answer - 'a' + 'A');
+            if (!input_too_long && input_len == 1 && answer >= 'A' && answer <= 'D')
+            {
+                char command[64];
+                snprintf(command, sizeof(command), "ANSWER %u %u %c\n", game_id, round_id, answer);
+                if (!send_all(client_socket, command))
+                    return -1;
+                submitted_round = round_id;
+                pending = ANSWERING;
+            }
+            else
+            {
+                fputs("Nhập một đáp án từ A đến D: ", stdout);
+                fflush(stdout);
+            }
+        }
+        else if (!input_too_long && is_host && strcmp(input, "1") == 0)
             pending = STARTING;
         else if (!input_too_long && strcmp(input, is_host ? "2" : "1") == 0)
             pending = LEAVING;
@@ -279,7 +383,7 @@ static int run_lobby(int client_socket)
 
         input_len = 0;
         input_too_long = 0;
-        if (pending != NONE &&
+        if ((pending == STARTING || pending == LEAVING) &&
             !send_all(client_socket, pending == STARTING ? "START_GAME\n" : "LEAVE_GAME\n"))
             return -1;
     }

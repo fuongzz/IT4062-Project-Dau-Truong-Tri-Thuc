@@ -4,13 +4,24 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <stdint.h>
 #include <sys/socket.h>
+#include <time.h>
 #include <unistd.h>
 
 static unsigned char replies[16384], output[32768];
 static size_t reply_size, reply_offset, output_size;
 static int pause_send = 1, pause_recv = 1;
 static size_t receive_limit = 2;
+static int64_t fake_now = INT64_C(1000000000);
+
+static int fake_clock_gettime(clockid_t clock, struct timespec *now)
+{
+    assert(clock == CLOCK_MONOTONIC);
+    now->tv_sec = fake_now / 1000000000;
+    now->tv_nsec = fake_now % 1000000000;
+    return 0;
+}
 
 static ssize_t fake_send(int fd, const void *buffer, size_t size, int flags)
 {
@@ -52,10 +63,12 @@ static ssize_t fake_recv(int fd, void *buffer, size_t size, int flags)
 #define main server_main
 #define send fake_send
 #define recv fake_recv
+#define clock_gettime fake_clock_gettime
 #include "../src/server.c"
 #undef main
 #undef send
 #undef recv
+#undef clock_gettime
 
 static void queue_input(const void *data, size_t length)
 {
@@ -148,6 +161,46 @@ static void expect_lobby_event(Client *client, const char *expected)
     client->response = NULL;
 }
 
+static void write_question_file(const char *text)
+{
+    FILE *file = fopen(QUESTION_FILE, "w");
+    assert(file != NULL);
+    assert(fputs(text, file) >= 0);
+    assert(fclose(file) == 0);
+}
+
+static void test_question_order(void)
+{
+    FILE *file = fopen(QUESTION_FILE, "w");
+    assert(file != NULL);
+    for (int i = 1; i <= 50; i++)
+    {
+        assert(fprintf(file, "%d\tCâu %d\tMột\tHai\tBa\tBốn\tB\n", i, i) > 0);
+    }
+    assert(fclose(file) == 0);
+
+    QuestionBank bank = {0};
+    assert(load_questions(&bank));
+    assert(bank.count == 50);
+    unsigned int previous_id = 0;
+    for (int cycle = 0; cycle < 3; cycle++)
+    {
+        int seen[51] = {0};
+        for (int i = 0; i < 50; i++)
+        {
+            const Question *question = next_question(&bank);
+            assert(question != NULL && question->id >= 1 && question->id <= 50);
+            assert(question->id != previous_id && !seen[question->id]);
+            assert(question->answer == 'B');
+            seen[question->id] = 1;
+            previous_id = question->id;
+        }
+    }
+    clear_questions(&bank);
+    assert(unlink(QUESTION_FILE) == 0);
+    puts("ĐẠT: 50 câu mỗi vòng, không lặp trong vòng và không trùng ở ranh giới hai vòng.");
+}
+
 static void test_lobby(void)
 {
     static Client clients[MAX_CLIENTS];
@@ -182,13 +235,26 @@ static void test_lobby(void)
     expect_reply(chi, clients, "LEAVE_GAME", "200 OK\n");
     expect_lobby_event(binh, "LOBBY 1 HOST\n");
     expect_reply(chi, clients, "JOIN_GAME", "200 OK\n");
+    expect_reply(binh, clients, "START_GAME", "500 QUESTION_BANK_UNAVAILABLE\n");
+    assert(lobby.phase == WAITING);
+    write_question_file("1\t2 + 2 bằng bao nhiêu?\t3\t4\t5\t6\tE\n");
+    expect_reply(binh, clients, "START_GAME", "500 QUESTION_BANK_UNAVAILABLE\n");
+    write_question_file("1\t2 + 2 bằng bao nhiêu?\t3\t4\t5\t6\tB\n"
+                        "1\t3 + 2 bằng bao nhiêu?\t3\t4\t5\t6\tC\n");
+    expect_reply(binh, clients, "START_GAME", "500 QUESTION_BANK_UNAVAILABLE\n");
+    write_question_file("1\t2 + 2 bằng bao nhiêu?\t3\t4\t5\t6\tB\r\n");
     expect_reply(binh, clients, "START_GAME", "200 OK\n");
-    expect_lobby_event(binh, "GAME_STARTED\n");
-    expect_lobby_event(chi, "GAME_STARTED\n");
+    char opening[BUFFER_SIZE];
+    snprintf(opening, sizeof(opening), "GAME_STARTED\nQUESTION\t%u\t1\t1\t%d\t2 + 2 bằng bao nhiêu?\t3\t4\t5\t6\n",
+             lobby.game_id, SELECTION_SECONDS);
+    expect_lobby_event(binh, opening);
+    expect_lobby_event(chi, opening);
+    assert(lobby.questions.items[0].answer == 'B');
     expect_reply(binh, clients, "START_GAME", "409 GAME_IN_PROGRESS\n");
     expect_reply(binh, clients, "LOGOUT", "200 OK\n");
     expect_reply(chi, clients, "LOGOUT", "200 OK\n");
-    assert(lobby.player_count == 0 && !lobby.started);
+    assert(lobby.player_count == 0 && lobby.phase == WAITING);
+    assert(unlink(QUESTION_FILE) == 0);
 
     for (int i = 0; i < MAX_CLIENTS; i++)
     {
@@ -207,6 +273,72 @@ static void test_lobby(void)
     puts("ĐẠT: Phòng chờ, chuyển chủ phòng, điều kiện bắt đầu và thông báo cho người chơi.");
 }
 
+static void expect_answer(Client *client, Client *clients, unsigned int round, char answer, const char *expected)
+{
+    char request[64];
+    snprintf(request, sizeof(request), "ANSWER %u %u %c", lobby.game_id, round, answer);
+    expect_reply(client, clients, request, expected);
+}
+
+static void test_selection(void)
+{
+    static Client clients[MAX_CLIENTS];
+    Client *an = &clients[0];
+    Client *binh = &clients[1];
+    Client *chi = &clients[2];
+    Client *other = &clients[3];
+    strcpy(an->username, "An123");
+    strcpy(binh->username, "Binh123");
+    strcpy(chi->username, "Chi123");
+    an->account_id = 1;
+    binh->account_id = 2;
+    chi->account_id = 3;
+    other->account_id = 4;
+    write_question_file("11\tCâu 1\tSai\tĐúng\tSai nữa\tSai tiếp\tB\n"
+                        "12\tCâu 2\tSai\tĐúng\tSai nữa\tSai tiếp\tB\n");
+
+    expect_reply(an, clients, "JOIN_GAME", "200 OK\n");
+    expect_reply(binh, clients, "JOIN_GAME", "200 OK\n");
+    expect_reply(chi, clients, "JOIN_GAME", "200 OK\n");
+    expect_reply(an, clients, "START_GAME", "200 OK\n");
+    assert(lobby.phase == SELECTING && lobby.deadline == fake_now + SELECTION_SECONDS * NS_PER_SECOND);
+    expect_answer(other, clients, 1, 'B', "409 NOT_IN_LOBBY\n");
+    expect_answer(an, clients, 1, 'E', "400 BAD_REQUEST\n");
+
+    fake_now = lobby.deadline - 1;
+    retry_selection_if_needed(fake_now);
+    assert(lobby.round_id == 1);
+    fake_now++;
+    expect_answer(an, clients, 1, 'B', "409 ROUND_CLOSED\n");
+    retry_selection_if_needed(fake_now);
+    assert(lobby.phase == SELECTING && lobby.round_id == 2);
+    expect_answer(binh, clients, 1, 'B', "409 STALE_ROUND\n");
+
+    expect_answer(an, clients, 2, 'A', "200 OK\n");
+    expect_answer(an, clients, 2, 'B', "409 ALREADY_ANSWERED\n");
+    expect_answer(binh, clients, 2, 'A', "200 OK\n");
+    expect_answer(chi, clients, 2, 'A', "200 OK\n");
+    assert(lobby.round_id == 3 && !an->has_answered_selection);
+
+    expect_answer(an, clients, 3, 'A', "200 OK\n");
+    fake_now++;
+    expect_answer(chi, clients, 3, 'B', "200 OK\n");
+    assert(lobby.phase == ROLES_ASSIGNED && lobby.main_player == chi && !binh->has_answered_selection);
+    expect_lobby_event(chi, "GAME_STARTED\nROLE MAIN Chi123\n");
+    expect_lobby_event(binh, "GAME_STARTED\nROLE SECONDARY Chi123\n");
+    expect_answer(binh, clients, 3, 'B', "409 ROUND_CLOSED\n");
+
+    expect_reply(chi, clients, "LOGOUT", "200 OK\n");
+    assert(lobby.phase == SELECTING && lobby.round_id == 4);
+    expect_reply(an, clients, "LOGOUT", "200 OK\n");
+    assert(lobby.phase == GAME_FINISHED);
+    expect_lobby_event(binh, "GAME_WON\n");
+    expect_reply(binh, clients, "LOGOUT", "200 OK\n");
+    assert(lobby.phase == WAITING);
+    assert(unlink(QUESTION_FILE) == 0);
+    puts("ĐẠT: Hạn 30 giây, hỏi lại khi chưa ai đúng và chốt ngay khi có đáp án đúng đầu tiên.");
+}
+
 int main()
 {
     char directory[] = "/tmp/dttt-test-server-XXXXXX";
@@ -217,7 +349,9 @@ int main()
     assert(accounts_init() == 0);
 
     test_commands();
+    test_question_order();
     test_lobby();
+    test_selection();
 
     assert(unlink(ACCOUNT_FILE) == 0);
     assert(rmdir("data") == 0);

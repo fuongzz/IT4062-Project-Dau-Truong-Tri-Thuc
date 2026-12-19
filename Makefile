@@ -15,7 +15,7 @@ TESTS  = tests/test_client tests/test_accounts tests/test_server
 
 all: $(SERVER) $(CLIENT)
 
-$(SERVER): src/server.c src/accounts.h
+$(SERVER): src/server.c src/accounts.h src/questions.h
 	$(CC) $(CFLAGS) -o $@ src/server.c $(LDFLAGS) -lsodium
 
 $(CLIENT): src/client.c
@@ -27,7 +27,7 @@ tests/test_client: tests/test_client.c src/client.c
 tests/test_accounts: tests/test_accounts.c src/accounts.h
 	$(CC) $(CFLAGS) -o $@ $< $(LDFLAGS) -lsodium
 
-tests/test_server: tests/test_server.c src/server.c src/accounts.h
+tests/test_server: tests/test_server.c src/server.c src/accounts.h src/questions.h
 	$(CC) $(CFLAGS) -o $@ $< $(LDFLAGS) -lsodium
 
 test: $(TESTS)

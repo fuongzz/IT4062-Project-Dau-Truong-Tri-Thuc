@@ -1,0 +1,50 @@
+1	18 + 27 bằng bao nhiêu?	45	35	44	46	A
+2	Công thức hóa học của nước là gì?	NaCl	CO₂	H₂O	O₂	C
+3	Thủ đô của Việt Nam là thành phố nào?	Huế	Cần Thơ	Hà Nội	Đà Nẵng	C
+4	Vị vua nào dời đô từ Hoa Lư ra Thăng Long năm 1010?	Trần Nhân Tông	Ngô Quyền	Đinh Bộ Lĩnh	Lý Công Uẩn	D
+5	7 × 8 bằng bao nhiêu?	48	54	56	64	C
+6	Quá trình cây xanh dùng ánh sáng để tạo chất hữu cơ gọi là gì?	Hô hấp	Ngưng tụ	Bay hơi	Quang hợp	D
+7	Nhật Bản nằm ở châu lục nào?	Châu Á	Châu Âu	Châu Phi	Châu Đại Dương	A
+8	Việc đến trường học tập gắn với lĩnh vực nào?	Du lịch	Giao thông	Giáo dục	Xây dựng	C
+9	96 chia cho 12 bằng bao nhiêu?	9	12	6	8	D
+10	Hành tinh nào gần Mặt Trời nhất?	Sao Kim	Sao Hỏa	Sao Thủy	Trái Đất	C
+11	Đại dương nào có diện tích lớn nhất Trái Đất?	Thái Bình Dương	Bắc Băng Dương	Ấn Độ Dương	Đại Tây Dương	A
+12	Ngày Giải phóng miền Nam, thống nhất đất nước là ngày nào?	30/4/1975	7/5/1954	19/8/1945	2/9/1945	A
+13	25% của 80 bằng bao nhiêu?	15	40	25	20	D
+14	Nước trong quần áo phơi khô chuyển từ thể lỏng sang thể khí. Quá trình đó gọi là gì?	Đông đặc	Bay hơi	Ngưng tụ	Nóng chảy	B
+15	Sa mạc Sahara thuộc châu lục nào?	Châu Âu	Châu Phi	Châu Nam Cực	Châu Á	B
+16	Đơn vị tiền tệ của Việt Nam là gì?	Euro	Yên	Baht	Đồng	D
+17	Hình chữ nhật dài 8 cm và rộng 5 cm có chu vi bao nhiêu?	26 cm	13 cm	30 cm	40 cm	A
+18	Âm thanh không truyền được qua môi trường nào?	Không khí	Chân không	Nước	Thép	B
+19	Con sông nào chảy qua trung tâm thành phố Huế?	Sông Hàn	Sông Đồng Nai	Sông Hương	Sông Tiền	C
+20	Ai chỉ huy chiến thắng Bạch Đằng năm 938?	Ngô Quyền	Quang Trung	Trần Hưng Đạo	Lê Lợi	A
+21	Nếu x + 7 = 19 thì x bằng bao nhiêu?	11	26	12	10	C
+22	Cơ quan nào của người đảm nhiệm trao đổi khí với môi trường?	Gan	Phổi	Thận	Dạ dày	B
+23	Brazil nằm ở châu lục nào?	Châu Phi	Bắc Mỹ	Châu Âu	Nam Mỹ	D
+24	Dịch vụ nào phù hợp để gửi một lá thư giấy đến tỉnh khác?	Thu gom rác	Bưu chính	Chiếu sáng công cộng	Cấp nước	B
+25	2,5 km bằng bao nhiêu mét?	25 m	250 m	25.000 m	2.500 m	D
+26	Ở áp suất khí quyển tiêu chuẩn, nước tinh khiết đóng băng ở nhiệt độ nào?	10 °C	0 °C	100 °C	50 °C	B
+27	Sông Tiền và sông Hậu chảy qua vùng nào của Việt Nam?	Đồng bằng sông Cửu Long	Tây Nguyên	Đồng bằng sông Hồng	Tây Bắc Bộ	A
+28	Cách mạng tháng Tám ở Việt Nam diễn ra vào năm nào?	1954	1975	1945	1930	C
+29	Trung bình cộng của 6, 8 và 10 là bao nhiêu?	6	24	8	9	C
+30	Cơ quan nào bơm máu đi khắp cơ thể người?	Tim	Gan	Phổi	Dạ dày	A
+31	Bangkok là thủ đô của nước nào?	Lào	Thái Lan	Malaysia	Campuchia	B
+32	Khi có vạch dành cho người đi bộ, nên sang đường ở vị trí nào?	Tại vạch sang đường	Giữa hai xe đang đỗ	Bất kỳ chỗ nào gần nhất	Ngay sau một xe tải	A
+33	3³ bằng bao nhiêu?	18	9	6	27	D
+34	Trái Đất mất khoảng bao lâu để quay một vòng quanh trục?	24 giờ	12 giờ	7 ngày	365 ngày	A
+35	Đường xích đạo chia Trái Đất thành hai bán cầu nào?	Tây và Nam	Đông và Bắc	Đông và Tây	Bắc và Nam	D
+36	Chiến thắng Điện Biên Phủ diễn ra vào năm nào?	1954	1975	1968	1945	A
+37	Tam giác có đáy 10 cm và chiều cao tương ứng 6 cm. Diện tích bằng bao nhiêu?	32 cm²	30 cm²	60 cm²	16 cm²	B
+38	Con vật nào dưới đây là động vật có vú?	Cá voi	Cá mập	Cá ngừ	Cá chép	A
+39	Con sông nổi tiếng nào chảy qua Cairo, Ai Cập?	Sông Nile	Sông Danube	Sông Amazon	Sông Mekong	A
+40	Biến giấy cũ thành nguyên liệu để sản xuất giấy mới là ví dụ của việc gì?	Chôn lấp	Khai thác gỗ	Đốt rác	Tái chế	D
+41	Một xe đi đều với tốc độ 60 km/giờ trong 2 giờ. Xe đi được bao xa?	60 km	30 km	120 km	180 km	C
+42	Ký hiệu nào dùng cho đơn vị độ Celsius?	s	°C	m	kg	B
+43	Sydney là thành phố của nước nào?	Nhật Bản	Anh	Canada	Úc	D
+44	Môn thể thao nào dưới đây có vị trí thủ môn?	Bơi lội	Bóng chuyền	Bóng đá	Bóng bàn	C
+45	Một món đồ giá 100.000 đồng được giảm 20%. Giá sau khi giảm là bao nhiêu?	20.000 đồng	90.000 đồng	80.000 đồng	120.000 đồng	C
+46	Vật liệu nào dưới đây dẫn điện tốt ở điều kiện thường?	Gỗ khô	Đồng	Cao su	Nhựa	B
+47	Việt Nam nằm ở khu vực nào của châu Á?	Đông Á	Đông Nam Á	Nam Á	Tây Á	B
+48	Hai Bà Trưng là hai nhân vật lịch sử nào?	Trưng Nhị và Bùi Thị Xuân	Trưng Trắc và Trưng Nhị	Bà Triệu và Bùi Thị Xuân	Trưng Trắc và Bà Triệu	B
+49	5 phút bằng bao nhiêu giây?	150 giây	300 giây	500 giây	60 giây	B
+50	Hành tinh nào trong Hệ Mặt Trời được gọi là Hành tinh Đỏ?	Sao Hải Vương	Sao Thổ	Sao Kim	Sao Hỏa	D

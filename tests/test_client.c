@@ -142,9 +142,24 @@ static void test_account_menu(void)
     puts("ĐẠT: Menu tại client, /back, xác nhận mật khẩu và gửi đủ từng lệnh.");
 }
 
+static void test_show_question(void)
+{
+    char text[4096];
+    char line[] = "QUESTION\t2\t3\t11\t30\t2 + 2 bằng bao nhiêu?\t3\t4\t5\t6";
+    unsigned int game_id, round_id;
+    begin_console("");
+    assert(show_question(line, &game_id, &round_id));
+    end_console(text, sizeof(text));
+    assert(strstr(text, "Câu hỏi chọn người chơi chính\n2 + 2 bằng bao nhiêu?\n"
+                        "A. 3\nB. 4\nC. 5\nD. 6\n") != NULL);
+    assert(game_id == 2 && round_id == 3);
+    puts("ĐẠT: Hiển thị câu hỏi mở màn và bốn lựa chọn.");
+}
+
 int main()
 {
     test_account_menu();
+    test_show_question();
     puts("TẤT CẢ KIỂM THỬ MÁY KHÁCH ĐỀU ĐẠT.");
     return 0;
 }

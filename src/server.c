@@ -7,30 +7,53 @@
 #include <sys/select.h>
 #include <sys/socket.h>
 #include <netinet/in.h>
+#include <time.h>
 
 #include "accounts.h"
+#include "questions.h"
 
 #define MAX_CLIENTS 100
 #define BUFFER_SIZE 1024
+#ifndef SELECTION_SECONDS
+#define SELECTION_SECONDS 30
+#endif
+#define NS_PER_SECOND INT64_C(1000000000)
 
 typedef struct
 {
     int fd;
     unsigned int account_id;
+    char username[USERNAME_MAX + 1];
     char input[BUFFER_SIZE];
     size_t input_len;
     int discard_until_newline;
     const char *response;
     size_t response_bytes_sent;
     int lobby_update_pending;
-    char lobby_event[32];
+    int game_started_pending;
+    char lobby_event[BUFFER_SIZE + 64];
+    int has_answered_selection;
 } Client;
+
+typedef enum
+{
+    WAITING,
+    SELECTING,
+    ROLES_ASSIGNED,
+    GAME_FINISHED
+} GamePhase;
 
 typedef struct
 {
     Client *players[MAX_CLIENTS];
     int player_count;
-    int started;
+    GamePhase phase;
+    unsigned int game_id;
+    unsigned int round_id;
+    int64_t deadline;
+    QuestionBank questions;
+    const Question *question;
+    Client *main_player;
 } Lobby;
 
 static Lobby lobby;
@@ -53,6 +76,48 @@ static void notify_lobby(void)
     }
 }
 
+static int64_t monotonic_time(void)
+{
+    struct timespec now;
+    if (clock_gettime(CLOCK_MONOTONIC, &now) != 0)
+    {
+        perror("clock_gettime");
+        exit(EXIT_FAILURE);
+    }
+    return (int64_t)now.tv_sec * NS_PER_SECOND + now.tv_nsec;
+}
+
+static void start_selection(int64_t now)
+{
+    lobby.phase = SELECTING;
+    lobby.round_id++;
+    lobby.deadline = now + SELECTION_SECONDS * NS_PER_SECOND;
+    lobby.question = next_question(&lobby.questions);
+    lobby.main_player = NULL;
+    for (int i = 0; i < lobby.player_count; i++)
+    {
+        lobby.players[i]->has_answered_selection = 0;
+    }
+    notify_lobby();
+}
+
+static void retry_selection_if_needed(int64_t now)
+{
+    if (lobby.phase != SELECTING)
+        return;
+
+    if (now < lobby.deadline)
+    {
+        for (int i = 0; i < lobby.player_count; i++)
+        {
+            if (!lobby.players[i]->has_answered_selection)
+                return;
+        }
+    }
+
+    start_selection(now);
+}
+
 static void leave_lobby(Client *client)
 {
     int index = find_player(client);
@@ -67,18 +132,34 @@ static void leave_lobby(Client *client)
     }
     lobby.players[lobby.player_count] = NULL;
     client->lobby_update_pending = 0;
+    client->game_started_pending = 0;
 
     if (lobby.player_count == 0)
-        lobby.started = 0;
-    else if (!lobby.started)
+    {
+        lobby.phase = WAITING;
+        lobby.question = NULL;
+        lobby.main_player = NULL;
+        clear_questions(&lobby.questions);
+    }
+    else if (lobby.phase == WAITING)
         notify_lobby();
+    else if (lobby.player_count == 1 && lobby.phase != GAME_FINISHED)
+    {
+        lobby.phase = GAME_FINISHED;
+        lobby.main_player = NULL;
+        notify_lobby();
+    }
+    else if (lobby.phase == SELECTING)
+        retry_selection_if_needed(monotonic_time());
+    else if (lobby.phase == ROLES_ASSIGNED && client == lobby.main_player)
+        start_selection(monotonic_time());
 }
 
 static const char *handle_lobby_command(Client *client, const char *command)
 {
     if (client->account_id == 0)
         return "401 NOT_LOGGED_IN\n";
-    if (lobby.started)
+    if (lobby.phase != WAITING)
         return "409 GAME_IN_PROGRESS\n";
 
     int index = find_player(client);
@@ -108,9 +189,50 @@ static const char *handle_lobby_command(Client *client, const char *command)
         return "403 HOST_ONLY\n";
     if (lobby.player_count < 2)
         return "409 NOT_ENOUGH_PLAYERS\n";
+    if (!load_questions(&lobby.questions))
+        return "500 QUESTION_BANK_UNAVAILABLE\n";
 
-    lobby.started = 1;
-    notify_lobby();
+    lobby.game_id++;
+    lobby.round_id = 0;
+    for (int i = 0; i < lobby.player_count; i++)
+    {
+        lobby.players[i]->game_started_pending = 1;
+    }
+    start_selection(monotonic_time());
+    return "200 OK\n";
+}
+
+static const char *handle_answer(Client *client, const char *game, const char *round, const char *answer)
+{
+    if (client->account_id == 0)
+        return "401 NOT_LOGGED_IN\n";
+    if (find_player(client) == -1)
+        return "409 NOT_IN_LOBBY\n";
+
+    unsigned int game_id = parse_positive_id(game);
+    unsigned int round_id = parse_positive_id(round);
+    if (game_id == 0 || round_id == 0 || strlen(answer) != 1 || strchr("ABCD", answer[0]) == NULL)
+        return "400 BAD_REQUEST\n";
+    if (game_id != lobby.game_id || round_id != lobby.round_id)
+        return "409 STALE_ROUND\n";
+    if (lobby.phase != SELECTING)
+        return "409 ROUND_CLOSED\n";
+
+    int64_t now = monotonic_time();
+    if (now >= lobby.deadline)
+        return "409 ROUND_CLOSED\n";
+    if (client->has_answered_selection)
+        return "409 ALREADY_ANSWERED\n";
+
+    client->has_answered_selection = 1;
+    if (answer[0] == lobby.question->answer)
+    {
+        lobby.main_player = client;
+        lobby.phase = ROLES_ASSIGNED;
+        notify_lobby();
+    }
+    else
+        retry_selection_if_needed(now);
     return "200 OK\n";
 }
 
@@ -119,15 +241,30 @@ static void prepare_lobby_event(Client *client)
     if (client->response != NULL || !client->lobby_update_pending)
         return;
 
-    if (lobby.started)
-        client->response = "GAME_STARTED\n";
-    else
+    const char *start = client->game_started_pending ? "GAME_STARTED\n" : "";
+    if (lobby.phase == WAITING)
     {
         snprintf(client->lobby_event, sizeof(client->lobby_event), "LOBBY %d %s\n",
                  lobby.player_count, lobby.players[0] == client ? "HOST" : "PLAYER");
-        client->response = client->lobby_event;
     }
+    else if (lobby.phase == SELECTING)
+    {
+        const char *retry = lobby.round_id > 1 ? "SELECTION_RETRY\n" : "";
+        snprintf(client->lobby_event, sizeof(client->lobby_event),
+                 "%s%sQUESTION\t%u\t%u\t%u\t%d\t%s\n", start, retry,
+                 lobby.game_id, lobby.round_id, lobby.question->id, SELECTION_SECONDS, lobby.question->fields);
+    }
+    else if (lobby.phase == ROLES_ASSIGNED)
+    {
+        snprintf(client->lobby_event, sizeof(client->lobby_event), "%sROLE %s %s\n", start,
+                 client == lobby.main_player ? "MAIN" : "SECONDARY", lobby.main_player->username);
+    }
+    else
+        snprintf(client->lobby_event, sizeof(client->lobby_event), "%sGAME_WON\n", start);
+
+    client->response = client->lobby_event;
     client->lobby_update_pending = 0;
+    client->game_started_pending = 0;
 }
 
 static const char *handle_command(Client *client, const Client *clients, char *line)
@@ -137,13 +274,24 @@ static const char *handle_command(Client *client, const Client *clients, char *l
     if (command == NULL)
         return "400 BAD_REQUEST\n";
 
-    char *username = strtok_r(NULL, " \t\r", &saveptr);
+    char *argument = strtok_r(NULL, " \t\r", &saveptr);
+    if (strcmp(command, "ANSWER") == 0)
+    {
+        char *round = strtok_r(NULL, " \t\r", &saveptr);
+        char *answer = strtok_r(NULL, " \t\r", &saveptr);
+        if (argument == NULL || round == NULL || answer == NULL ||
+            strtok_r(NULL, " \t\r", &saveptr) != NULL)
+            return "400 BAD_REQUEST\n";
+        return handle_answer(client, argument, round, answer);
+    }
+    const char *username = argument;
     if (strcmp(command, "LOGOUT") == 0 && username == NULL)
     {
         if (client->account_id == 0)
             return "401 NOT_LOGGED_IN\n";
         leave_lobby(client);
         client->account_id = 0;
+        client->username[0] = '\0';
         return "200 OK\n";
     }
 
@@ -189,6 +337,7 @@ static const char *handle_command(Client *client, const Client *clients, char *l
                 return "409 ALREADY_LOGGED_IN\n";
         }
         client->account_id = account_id;
+        snprintf(client->username, sizeof(client->username), "%s", username);
         return "200 OK\n";
     }
 
@@ -370,6 +519,9 @@ int main()
     printf("Server is listening on port 8080...\n");
     while (1)
     {
+        if (lobby.phase == SELECTING)
+            retry_selection_if_needed(monotonic_time());
+
         fd_set read_fds;
         fd_set write_fds;
         FD_ZERO(&read_fds);
@@ -393,7 +545,18 @@ int main()
                 max_fd = client->fd;
         }
 
-        if (select(max_fd + 1, &read_fds, &write_fds, NULL, NULL) == -1)
+        struct timeval timeout;
+        struct timeval *wait_time = NULL;
+        if (lobby.phase == SELECTING)
+        {
+            int64_t remaining = lobby.deadline - monotonic_time();
+            int64_t microseconds = remaining > 0 ? (remaining + 999) / 1000 : 0;
+            timeout.tv_sec = microseconds / 1000000;
+            timeout.tv_usec = microseconds % 1000000;
+            wait_time = &timeout;
+        }
+
+        if (select(max_fd + 1, &read_fds, &write_fds, NULL, wait_time) == -1)
         {
             if (errno == EINTR)
                 continue;

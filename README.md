@@ -27,6 +27,8 @@
 
 Khi bắt đầu cuộc chơi, tất cả người chơi nhận cùng một câu hỏi trắc nghiệm. Người **trả lời đúng nhanh nhất** được chọn làm người chơi chính; những người còn lại trở thành người chơi phụ. Máy chủ xác định tốc độ trả lời theo thời điểm nhận được câu trả lời hợp lệ; nếu thời điểm trùng nhau, thứ tự máy chủ tiếp nhận được dùng để phân định.
 
+Trong bản hiện tại, vòng chọn có 30 giây chung. Máy chủ chỉ nhận câu trả lời hợp lệ đầu tiên của mỗi người và công bố vai trò ngay khi có người trả lời đúng. Nếu tất cả đã trả lời sai hoặc hết 30 giây mà chưa có câu đúng, máy chủ đổi câu hỏi.
+
 Nếu không có ai trả lời đúng, máy chủ gửi một câu hỏi mở đầu mới và lặp lại vòng chọn người chơi chính cho đến khi có người trả lời đúng. Vòng chọn lại không làm thay đổi điểm và không loại người chơi vì trả lời sai hoặc hết giờ.
 
 ### 3.2. Thời gian trả lời mỗi lượt
@@ -142,7 +144,7 @@ Trong công thức trên, `floor(x)` là lấy số nguyên xuống; vì điểm
 
 - Client và server trao đổi lệnh văn bản theo dòng qua TCP. Server dùng `select()` với socket nonblocking và quản lý tối đa 100 kết nối đồng thời.
 - Đã triển khai đăng ký, đăng nhập và đăng xuất trên terminal. Tài khoản được lưu qua các lần khởi động. Phiên đăng nhập gắn với kết nối và được giải phóng khi đăng xuất hoặc ngắt kết nối.
-- Đã triển khai một phòng chờ chung. Client nhận cập nhật số người và quyền chủ phòng. Chủ phòng có thể bắt đầu khi có ít nhất hai người. Phần phát câu hỏi và luật chơi đang được triển khai sau.
+- Đã triển khai một phòng chờ chung. Client nhận cập nhật số người và quyền chủ phòng. Chủ phòng có thể bắt đầu khi có ít nhất hai người và ngân hàng câu hỏi hợp lệ. Vòng chọn phát cùng câu mở màn cho mọi người, nhận đáp án và công bố người chính, người phụ. Các lượt chính thức sẽ được triển khai ở mốc sau.
 - `make test` chạy ba bộ kiểm thử client, tài khoản và server, gồm ghép/tách dòng TCP, gửi thiếu byte và từ chối phiên trùng.
 
 ## 8. Chạy thử tài khoản và phòng chờ trên terminal
@@ -188,9 +190,15 @@ Server tự tạo `data/accounts.tsv`. Luôn chạy từ gốc repo như trên �
 
 Mở hai client và đăng nhập bằng hai tài khoản khác nhau. Chọn **Vào phòng chờ** trên cả hai. Màn hình chỉ hiển thị số người và các lựa chọn theo vai trò. Người vào đầu tiên là chủ phòng và có thể chọn **Bắt đầu cuộc thi** hoặc **Rời phòng**. Người chơi còn lại chỉ có mục **Rời phòng**.
 
-Khi chủ phòng rời hoặc mất kết nối, người vào sớm nhất còn lại tự nhận quyền chủ phòng. Khi có ít nhất hai người và chủ phòng chọn bắt đầu, cả hai client hiện **Cuộc thi đã bắt đầu**. Có thể thoát bằng Ctrl+D hoặc Ctrl+C. Khi tất cả người tham gia đã ngắt kết nối, phòng mở lại.
+Khi chủ phòng rời hoặc mất kết nối, người vào sớm nhất còn lại tự nhận quyền chủ phòng. Khi có ít nhất hai người và chủ phòng chọn bắt đầu, cả hai client hiện **Cuộc thi đã bắt đầu** và cùng một câu hỏi chọn người chơi chính. Mỗi người nhập một đáp án A–D trong 30 giây. Server công bố vai trò ngay khi nhận đáp án đúng đầu tiên. Nếu tất cả trả lời sai hoặc hết giờ mà chưa ai đúng, mọi người nhận câu khác. Có thể thoát bằng Ctrl+D hoặc Ctrl+C. Khi tất cả người tham gia đã ngắt kết nối, phòng mở lại.
 
-### Giao thức tài khoản và phòng chờ
+### Ngân hàng câu hỏi
+
+Server đọc `questions.txt` từ thư mục gốc khi chủ phòng yêu cầu bắt đầu. File UTF-8 có một câu mỗi dòng, gồm ID số nguyên dương, nội dung, bốn lựa chọn theo thứ tự A–D và chữ cái đáp án đúng. Các trường cách nhau bằng tab. Nếu file thiếu hoặc không hợp lệ, phòng vẫn ở trạng thái chờ.
+
+Các câu được xáo trộn đầu ván và lấy theo thứ tự đã xáo. Khi dùng hết một vòng, server xáo lại và tránh để câu đầu vòng mới trùng câu vừa hỏi nếu có ít nhất hai câu.
+
+### Giao thức tài khoản, phòng chờ và câu hỏi
 
 Client hiển thị menu tại terminal rồi gửi một lệnh văn bản. Mỗi lệnh và phản hồi kết thúc bằng LF (`\n`). Server cũng chấp nhận lệnh kết thúc bằng CRLF. Mỗi dòng lệnh có tối đa 1023 byte trước LF.
 
@@ -202,7 +210,8 @@ Client hiển thị menu tại terminal rồi gửi một lệnh văn bản. M�
 | `JOIN_GAME` | `200 OK` |
 | `LEAVE_GAME` | `200 OK` |
 | `START_GAME` | `200 OK` |
+| `ANSWER <game_id> <round_id> <A–D>` | `200 OK` |
 
-Server tự gửi `LOBBY <số_người> <HOST|PLAYER>` cho người trong phòng mỗi khi trạng thái phòng đổi, và `GAME_STARTED` khi cuộc thi bắt đầu. Client cập nhật menu ngay cả khi đang chờ nhập.
+Server tự gửi `LOBBY <số_người> <HOST|PLAYER>` cho người trong phòng mỗi khi trạng thái phòng đổi, và `GAME_STARTED` khi cuộc thi bắt đầu. Bản tin `QUESTION` chứa ID cuộc, ID lượt, ID câu hỏi, thời hạn tính bằng giây, nội dung và bốn lựa chọn; các trường phân cách bằng tab. Server giữ đáp án đúng. Khi đổi câu, client nhận `SELECTION_RETRY` rồi đến `QUESTION` của lượt mới. Khi chọn được người chính, server gửi `ROLE <MAIN|SECONDARY> <tên người chính>`. Client nhận các thông báo này ngay cả khi đang chờ nhập.
 
 Server trả một dòng lỗi khi cần, ví dụ `400 BAD_REQUEST`, `401 INVALID_CREDENTIALS` hoặc `409 ALREADY_LOGGED_IN`. Server ghép dữ liệu cho đến hết dòng và xử lý các lệnh theo thứ tự nhận trên từng kết nối. `src/accounts.h` kiểm tra quy tắc, đọc/ghi và xác thực tài khoản.
