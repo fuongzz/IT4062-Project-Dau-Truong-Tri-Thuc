@@ -40,7 +40,7 @@ Tất cả người chơi nhận cùng một câu hỏi trắc nghiệm trong m�
 | Người chơi phụ | 30 giây |
 | Người chơi chính | 60 giây |
 
-Hết thời gian mà chưa trả lời được tính là trả lời sai. Máy chủ chốt kết quả lượt sau khi người chơi phụ hết 30 giây và người chơi chính đã trả lời, bỏ qua hoặc hết 60 giây. Nếu người chơi chính gửi câu trả lời hoặc yêu cầu bỏ qua sớm, máy chủ ghi nhận lựa chọn đó nhưng vẫn chờ hết thời gian của người chơi phụ để chốt kết quả.
+Hết thời gian mà chưa trả lời được tính là trả lời sai. Máy chủ chốt lượt ngay khi tất cả người chơi còn tham gia đã gửi đáp án hợp lệ. Nếu vẫn còn người chưa trả lời, máy chủ chốt sau khi hết 30 giây dành cho người phụ và người chính đã trả lời, bỏ qua hoặc hết 60 giây.
 
 ### 3.3. Người chơi chính trả lời đúng
 
@@ -134,7 +134,7 @@ Trong công thức trên, `floor(x)` là lấy số nguyên xuống; vì điểm
 6. Hai quyền bỏ qua được tính theo từng người chơi hay theo mỗi lần đảm nhận vai trò người chơi chính.
    - Mỗi người chơi có tổng cộng 2 lượt bỏ qua trong một cuộc chơi, chỉ dùng được khi đang là người chơi chính. Số lượt đã dùng được giữ nguyên qua các lần đảm nhận vai trò.
 7. Thời điểm được yêu cầu bỏ qua và cách xử lý câu trả lời đã gửi khi chuyển câu hỏi.
-   - Người chơi chính có thể gửi yêu cầu bỏ qua trong 60 giây trả lời của mình. Lựa chọn hợp lệ đầu tiên của người chơi chính (trả lời hoặc bỏ qua) được ghi nhận và không thể đổi sau đó. Máy chủ vẫn chờ hết 30 giây của người chơi phụ để chốt câu trả lời và tính điểm. Nếu người chơi chính gửi câu trả lời hoặc yêu cầu bỏ qua sớm, máy chủ ghi nhận lựa chọn đó nhưng chỉ chốt kết quả sau khi hết thời gian của người chơi phụ. Câu hỏi mới bắt đầu lượt thời gian mới: 30 giây cho người chơi phụ và 60 giây cho người chơi chính.
+   - Người chơi chính có thể gửi yêu cầu bỏ qua trong 60 giây trả lời của mình. Lựa chọn hợp lệ đầu tiên của người chơi chính (trả lời hoặc bỏ qua) được ghi nhận và không thể đổi sau đó. Máy chủ vẫn chờ hết 30 giây của người chơi phụ để chốt câu trả lời và tính điểm. Nếu người chơi chính yêu cầu bỏ qua sớm, máy chủ ghi nhận yêu cầu và xử lý theo luật bỏ qua ở mục 3.5. Câu hỏi mới bắt đầu lượt thời gian mới: 30 giây cho người chơi phụ và 60 giây cho người chơi chính.
 8. Cách biểu diễn điểm lẻ, làm tròn và xử lý phần dư khi chia điểm.
    - Điểm được lưu đến 2 chữ số thập phân và tính theo đơn vị `0,01`. Phần dư khi chia được phát từng `0,01` cho người nhận theo thứ tự trả lời đúng nhanh nhất. Khi bỏ qua, nếu `100 * P` là số lẻ, điểm người chơi chính giữ lại được làm tròn xuống đến `0,01`; phần còn lại được đưa vào quỹ chia.
 9. Cách xử lý khi người chơi mất kết nối hoặc rời cuộc chơi.
@@ -144,7 +144,7 @@ Trong công thức trên, `floor(x)` là lấy số nguyên xuống; vì điểm
 
 - Client và server trao đổi lệnh văn bản theo dòng qua TCP. Server dùng `select()` với socket nonblocking và quản lý tối đa 100 kết nối đồng thời.
 - Đã triển khai đăng ký, đăng nhập và đăng xuất trên terminal. Tài khoản được lưu qua các lần khởi động. Phiên đăng nhập gắn với kết nối và được giải phóng khi đăng xuất hoặc ngắt kết nối.
-- Đã triển khai một phòng chờ chung. Client nhận cập nhật số người và quyền chủ phòng. Chủ phòng có thể bắt đầu khi có ít nhất hai người và ngân hàng câu hỏi hợp lệ. Vòng chọn phát cùng câu mở màn cho mọi người, nhận đáp án và công bố người chính, người phụ. Các lượt chính thức sẽ được triển khai ở mốc sau.
+- Đã triển khai một phòng chờ chung. Client nhận cập nhật số người và quyền chủ phòng. Chủ phòng có thể bắt đầu khi có ít nhất hai người và ngân hàng câu hỏi hợp lệ. Vòng chọn phát cùng câu mở màn cho mọi người, nhận đáp án và công bố người chính, người phụ. Các lượt chính thức dùng hạn 30/60 giây. Khi người chính trả lời đúng, server cộng điểm, loại người phụ sai hoặc hết giờ và phát câu tiếp theo hoặc công bố người thắng. Nhánh người chính trả lời sai, hết giờ và sử dụng quyền bỏ qua thuộc mốc sau.
 - `make test` chạy ba bộ kiểm thử client, tài khoản và server, gồm ghép/tách dòng TCP, gửi thiếu byte và từ chối phiên trùng.
 
 ## 8. Chạy thử tài khoản và phòng chờ trên terminal
@@ -190,7 +190,9 @@ Server tự tạo `data/accounts.tsv`. Luôn chạy từ gốc repo như trên �
 
 Mở hai client và đăng nhập bằng hai tài khoản khác nhau. Chọn **Vào phòng chờ** trên cả hai. Màn hình chỉ hiển thị số người và các lựa chọn theo vai trò. Người vào đầu tiên là chủ phòng và có thể chọn **Bắt đầu cuộc thi** hoặc **Rời phòng**. Người chơi còn lại chỉ có mục **Rời phòng**.
 
-Khi chủ phòng rời hoặc mất kết nối, người vào sớm nhất còn lại tự nhận quyền chủ phòng. Khi có ít nhất hai người và chủ phòng chọn bắt đầu, cả hai client hiện **Cuộc thi đã bắt đầu** và cùng một câu hỏi chọn người chơi chính. Mỗi người nhập một đáp án A–D trong 30 giây. Server công bố vai trò ngay khi nhận đáp án đúng đầu tiên. Nếu tất cả trả lời sai hoặc hết giờ mà chưa ai đúng, mọi người nhận câu khác. Có thể thoát bằng Ctrl+D hoặc Ctrl+C. Khi tất cả người tham gia đã ngắt kết nối, phòng mở lại.
+Khi chủ phòng rời hoặc mất kết nối, người vào sớm nhất còn lại tự nhận quyền chủ phòng. Khi có ít nhất hai người và chủ phòng chọn bắt đầu, cả hai client hiện **Cuộc thi đã bắt đầu** và cùng một câu hỏi chọn người chơi chính. Mỗi người nhập một đáp án A–D trong 30 giây. Server công bố vai trò ngay khi nhận đáp án đúng đầu tiên. Nếu tất cả trả lời sai hoặc hết giờ mà chưa ai đúng, mọi người nhận câu khác.
+
+Sau khi phân vai, mỗi người bắt đầu với **10 điểm và 2 quyền bỏ qua**. Các client đang thi nhận cùng một câu chính thức mới. Người phụ có **30 giây**, người chính có **60 giây**. Server chốt ngay khi tất cả người chơi còn tham gia đã trả lời. Nếu vẫn còn người chưa trả lời, server chốt sau khi hết 30 giây của người phụ và người chính đã trả lời hoặc hết hạn. Khi người chính trả lời đúng, client hiện đáp án đúng và điểm mới. Người phụ trả lời sai, hết hạn hoặc mất kết nối trong lượt chuyển điểm cho người chính và bị loại. Người bị loại còn kết nối có thể theo dõi kết quả. Người chính giữ vai trò ở câu tiếp theo hoặc thắng nếu không còn người phụ đúng. Có thể thoát bằng Ctrl+D hoặc Ctrl+C. Khi tất cả người tham gia đã ngắt kết nối, phòng mở lại.
 
 ### Ngân hàng câu hỏi
 
@@ -212,6 +214,6 @@ Client hiển thị menu tại terminal rồi gửi một lệnh văn bản. M�
 | `START_GAME` | `200 OK` |
 | `ANSWER <game_id> <round_id> <A–D>` | `200 OK` |
 
-Server tự gửi `LOBBY <số_người> <HOST|PLAYER>` cho người trong phòng mỗi khi trạng thái phòng đổi, và `GAME_STARTED` khi cuộc thi bắt đầu. Bản tin `QUESTION` chứa ID cuộc, ID lượt, ID câu hỏi, thời hạn tính bằng giây, nội dung và bốn lựa chọn; các trường phân cách bằng tab. Server giữ đáp án đúng. Khi đổi câu, client nhận `SELECTION_RETRY` rồi đến `QUESTION` của lượt mới. Khi chọn được người chính, server gửi `ROLE <MAIN|SECONDARY> <tên người chính>`. Client nhận các thông báo này ngay cả khi đang chờ nhập.
+Server tự gửi `LOBBY <số_người> <HOST|PLAYER>` cho người trong phòng mỗi khi trạng thái phòng đổi, và `GAME_STARTED` khi cuộc thi bắt đầu. Bản tin `QUESTION` chứa ID cuộc, ID lượt, ID câu hỏi, thời hạn tính bằng giây, nội dung và bốn lựa chọn; các trường phân cách bằng tab. Server giữ đáp án đúng. Khi đổi câu, client nhận `SELECTION_RETRY` rồi đến `QUESTION` của lượt mới. Khi chọn được người chính, server gửi `ROLE <MAIN|SECONDARY> <tên người chính>`. Sau khi phân vai, server gửi `PLAYER_STATE <điểm_theo_đơn_vị_0,01> <quyền_bỏ_qua>` và `ROUND_QUESTION` có cùng cấu trúc trường với `QUESTION`. Thời hạn trong `ROUND_QUESTION` tùy theo vai trò. Khi người chính trả lời đúng, server gửi `ROUND_RESULT <đáp_án_đúng> <trạng_thái> <điểm_mới> <điểm_thay_đổi>` trước câu tiếp theo. Trạng thái là `MAIN`, `CORRECT`, `WRONG`, `TIMEOUT` hoặc `SPECTATOR`. Hai trường điểm dùng đơn vị `0,01`. Nếu ván kết thúc ở nhánh này, server gửi `GAME_WON <tên> <điểm>`. Nhánh người chính chưa trả lời đúng hiện dừng ở thông báo chốt lượt. Client nhận các thông báo này ngay cả khi đang chờ nhập.
 
 Server trả một dòng lỗi khi cần, ví dụ `400 BAD_REQUEST`, `401 INVALID_CREDENTIALS` hoặc `409 ALREADY_LOGGED_IN`. Server ghép dữ liệu cho đến hết dòng và xử lý các lệnh theo thứ tự nhận trên từng kết nối. `src/accounts.h` kiểm tra quy tắc, đọc/ghi và xác thực tài khoản.

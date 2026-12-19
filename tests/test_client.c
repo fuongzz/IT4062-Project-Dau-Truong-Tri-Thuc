@@ -153,7 +153,15 @@ static void test_show_question(void)
     assert(strstr(text, "Câu hỏi chọn người chơi chính\n2 + 2 bằng bao nhiêu?\n"
                         "A. 3\nB. 4\nC. 5\nD. 6\n") != NULL);
     assert(game_id == 2 && round_id == 3);
-    puts("ĐẠT: Hiển thị câu hỏi mở màn và bốn lựa chọn.");
+
+    char official[] = "ROUND_QUESTION\t2\t4\t12\t60\t3 + 2 bằng bao nhiêu?\t3\t4\t5\t6";
+    begin_console("");
+    assert(show_question(official, &game_id, &round_id));
+    end_console(text, sizeof(text));
+    assert(strstr(text, "Câu hỏi lượt chính thức\n3 + 2 bằng bao nhiêu?\n") != NULL);
+    assert(strstr(text, "Thời hạn của lượt: 60 giây.") != NULL);
+    assert(game_id == 2 && round_id == 4);
+    puts("ĐẠT: Hiển thị câu hỏi mở màn, câu hỏi lượt chính thức và thời hạn.");
 }
 
 int main()

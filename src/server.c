@@ -17,6 +17,11 @@
 #ifndef SELECTION_SECONDS
 #define SELECTION_SECONDS 30
 #endif
+#define SECONDARY_SECONDS 30
+#define MAIN_SECONDS 60
+#define INITIAL_SCORE_CENTS 1000
+#define INITIAL_SKIPS 2
+#define RESULT_BUFFER_SIZE 512
 #define NS_PER_SECOND INT64_C(1000000000)
 
 typedef struct
@@ -31,15 +36,22 @@ typedef struct
     size_t response_bytes_sent;
     int lobby_update_pending;
     int game_started_pending;
-    char lobby_event[BUFFER_SIZE + 64];
-    int has_answered_selection;
+    char lobby_event[BUFFER_SIZE + RESULT_BUFFER_SIZE + 128];
+    char pending_results[RESULT_BUFFER_SIZE];
+    size_t pending_result_len;
+    int result_buffer_full;
+    char answer;
+    int eliminated;
+    int score_cents;
+    int skips_left;
 } Client;
 
 typedef enum
 {
     WAITING,
     SELECTING,
-    ROLES_ASSIGNED,
+    PLAYING,
+    ROUND_FINISHED,
     GAME_FINISHED
 } GamePhase;
 
@@ -51,9 +63,13 @@ typedef struct
     unsigned int game_id;
     unsigned int round_id;
     int64_t deadline;
+    int64_t secondary_deadline;
+    int departed_secondary_points;
+    int winner_score_cents;
     QuestionBank questions;
     const Question *question;
     Client *main_player;
+    char main_username[USERNAME_MAX + 1];
 } Lobby;
 
 static Lobby lobby;
@@ -87,18 +103,118 @@ static int64_t monotonic_time(void)
     return (int64_t)now.tv_sec * NS_PER_SECOND + now.tv_nsec;
 }
 
+static void open_question(void)
+{
+    lobby.round_id++;
+    lobby.question = next_question(&lobby.questions);
+    for (int i = 0; i < lobby.player_count; i++)
+    {
+        lobby.players[i]->answer = '\0';
+    }
+    notify_lobby();
+}
+
 static void start_selection(int64_t now)
 {
     lobby.phase = SELECTING;
-    lobby.round_id++;
     lobby.deadline = now + SELECTION_SECONDS * NS_PER_SECOND;
-    lobby.question = next_question(&lobby.questions);
     lobby.main_player = NULL;
+    open_question();
+}
+
+static void start_official_round(Client *main_player, int64_t now)
+{
+    lobby.phase = PLAYING;
+    lobby.main_player = main_player;
+    strcpy(lobby.main_username, main_player->username);
+    lobby.secondary_deadline = now + SECONDARY_SECONDS * NS_PER_SECOND;
+    lobby.deadline = now + MAIN_SECONDS * NS_PER_SECOND;
+    lobby.departed_secondary_points = 0;
+    open_question();
+}
+
+static int all_players_answered(void)
+{
     for (int i = 0; i < lobby.player_count; i++)
     {
-        lobby.players[i]->has_answered_selection = 0;
+        if (!lobby.players[i]->eliminated && lobby.players[i]->answer == '\0')
+            return 0;
     }
-    notify_lobby();
+    return 1;
+}
+
+static void queue_round_result(Client *client, char correct_answer, const char *status, int gain)
+{
+    size_t space_left = sizeof(client->pending_results) - client->pending_result_len;
+    int length = snprintf(client->pending_results + client->pending_result_len, space_left,
+                          "ROUND_RESULT %c %s %d %d\n", correct_answer, status, client->score_cents, gain);
+    if (length < 0 || (size_t)length >= space_left)
+    {
+        client->result_buffer_full = 1;
+        return;
+    }
+    client->pending_result_len += (size_t)length;
+}
+
+static void resolve_correct_main(int64_t now)
+{
+    char correct_answer = lobby.question->answer;
+    int gain = lobby.departed_secondary_points;
+    int secondary_remaining = 0;
+    for (int i = 0; i < lobby.player_count; i++)
+    {
+        Client *player = lobby.players[i];
+        if (player == lobby.main_player)
+            continue;
+        if (player->eliminated)
+        {
+            queue_round_result(player, correct_answer, "SPECTATOR", 0);
+        }
+        else if (player->answer == correct_answer)
+        {
+            secondary_remaining++;
+            queue_round_result(player, correct_answer, "CORRECT", 0);
+        }
+        else
+        {
+            int transferred = player->score_cents;
+            gain += transferred;
+            player->score_cents = 0;
+            player->eliminated = 1;
+            queue_round_result(player, correct_answer, player->answer == '\0' ? "TIMEOUT" : "WRONG", -transferred);
+        }
+    }
+
+    lobby.main_player->score_cents += gain;
+    queue_round_result(lobby.main_player, correct_answer, "MAIN", gain);
+    if (secondary_remaining > 0)
+    {
+        start_official_round(lobby.main_player, now);
+    }
+    else
+    {
+        lobby.winner_score_cents = lobby.main_player->score_cents;
+        lobby.phase = GAME_FINISHED;
+        notify_lobby();
+    }
+}
+
+static void finish_round_if_ready(int64_t now)
+{
+    if (lobby.phase != PLAYING)
+        return;
+    if (now < lobby.secondary_deadline && !all_players_answered())
+        return;
+    if (lobby.main_player != NULL && lobby.main_player->answer == '\0' && now < lobby.deadline)
+        return;
+
+    if (lobby.main_player != NULL && lobby.main_player->answer == lobby.question->answer)
+        resolve_correct_main(now);
+    else
+    {
+        lobby.phase = ROUND_FINISHED;
+        notify_lobby();
+    }
 }
 
 static void retry_selection_if_needed(int64_t now)
@@ -106,14 +222,8 @@ static void retry_selection_if_needed(int64_t now)
     if (lobby.phase != SELECTING)
         return;
 
-    if (now < lobby.deadline)
-    {
-        for (int i = 0; i < lobby.player_count; i++)
-        {
-            if (!lobby.players[i]->has_answered_selection)
-                return;
-        }
-    }
+    if (now < lobby.deadline && !all_players_answered())
+        return;
 
     start_selection(now);
 }
@@ -124,6 +234,9 @@ static void leave_lobby(Client *client)
     if (index == -1)
         return;
 
+    if (lobby.phase == PLAYING && client != lobby.main_player && !client->eliminated)
+        lobby.departed_secondary_points += client->score_cents;
+
     // Giữ thứ tự vào phòng. Người đầu tiên còn lại là chủ phòng.
     lobby.player_count--;
     for (int i = index; i < lobby.player_count; i++)
@@ -133,6 +246,8 @@ static void leave_lobby(Client *client)
     lobby.players[lobby.player_count] = NULL;
     client->lobby_update_pending = 0;
     client->game_started_pending = 0;
+    client->pending_result_len = 0;
+    client->result_buffer_full = 0;
 
     if (lobby.player_count == 0)
     {
@@ -143,7 +258,13 @@ static void leave_lobby(Client *client)
     }
     else if (lobby.phase == WAITING)
         notify_lobby();
-    else if (lobby.player_count == 1 && lobby.phase != GAME_FINISHED)
+    else if (lobby.phase == PLAYING)
+    {
+        if (client == lobby.main_player)
+            lobby.main_player = NULL;
+        finish_round_if_ready(monotonic_time());
+    }
+    else if (lobby.phase == SELECTING && lobby.player_count == 1)
     {
         lobby.phase = GAME_FINISHED;
         lobby.main_player = NULL;
@@ -151,8 +272,8 @@ static void leave_lobby(Client *client)
     }
     else if (lobby.phase == SELECTING)
         retry_selection_if_needed(monotonic_time());
-    else if (lobby.phase == ROLES_ASSIGNED && client == lobby.main_player)
-        start_selection(monotonic_time());
+    else if (client == lobby.main_player)
+        lobby.main_player = NULL;
 }
 
 static const char *handle_lobby_command(Client *client, const char *command)
@@ -194,9 +315,13 @@ static const char *handle_lobby_command(Client *client, const char *command)
 
     lobby.game_id++;
     lobby.round_id = 0;
+    lobby.winner_score_cents = 0;
     for (int i = 0; i < lobby.player_count; i++)
     {
         lobby.players[i]->game_started_pending = 1;
+        lobby.players[i]->score_cents = INITIAL_SCORE_CENTS;
+        lobby.players[i]->skips_left = INITIAL_SKIPS;
+        lobby.players[i]->eliminated = 0;
     }
     start_selection(monotonic_time());
     return "200 OK\n";
@@ -208,6 +333,8 @@ static const char *handle_answer(Client *client, const char *game, const char *r
         return "401 NOT_LOGGED_IN\n";
     if (find_player(client) == -1)
         return "409 NOT_IN_LOBBY\n";
+    if (client->eliminated)
+        return "409 PLAYER_ELIMINATED\n";
 
     unsigned int game_id = parse_positive_id(game);
     unsigned int round_id = parse_positive_id(round);
@@ -215,22 +342,23 @@ static const char *handle_answer(Client *client, const char *game, const char *r
         return "400 BAD_REQUEST\n";
     if (game_id != lobby.game_id || round_id != lobby.round_id)
         return "409 STALE_ROUND\n";
-    if (lobby.phase != SELECTING)
+    if (lobby.phase != SELECTING && lobby.phase != PLAYING)
         return "409 ROUND_CLOSED\n";
 
     int64_t now = monotonic_time();
-    if (now >= lobby.deadline)
+    int64_t answer_deadline = lobby.deadline;
+    if (lobby.phase == PLAYING && client != lobby.main_player)
+        answer_deadline = lobby.secondary_deadline;
+    if (now >= answer_deadline)
         return "409 ROUND_CLOSED\n";
-    if (client->has_answered_selection)
+    if (client->answer != '\0')
         return "409 ALREADY_ANSWERED\n";
 
-    client->has_answered_selection = 1;
-    if (answer[0] == lobby.question->answer)
-    {
-        lobby.main_player = client;
-        lobby.phase = ROLES_ASSIGNED;
-        notify_lobby();
-    }
+    client->answer = answer[0];
+    if (lobby.phase == PLAYING)
+        finish_round_if_ready(now);
+    else if (client->answer == lobby.question->answer)
+        start_official_round(client, now);
     else
         retry_selection_if_needed(now);
     return "200 OK\n";
@@ -242,27 +370,52 @@ static void prepare_lobby_event(Client *client)
         return;
 
     const char *start = client->game_started_pending ? "GAME_STARTED\n" : "";
+    size_t prefix_len = strlen(start);
+    memcpy(client->lobby_event, start, prefix_len);
+    memcpy(client->lobby_event + prefix_len, client->pending_results, client->pending_result_len);
+    prefix_len += client->pending_result_len;
+    char *event = client->lobby_event + prefix_len;
+    size_t space_left = sizeof(client->lobby_event) - prefix_len;
+    event[0] = '\0';
+
     if (lobby.phase == WAITING)
     {
-        snprintf(client->lobby_event, sizeof(client->lobby_event), "LOBBY %d %s\n",
+        snprintf(event, space_left, "LOBBY %d %s\n",
                  lobby.player_count, lobby.players[0] == client ? "HOST" : "PLAYER");
     }
     else if (lobby.phase == SELECTING)
     {
         const char *retry = lobby.round_id > 1 ? "SELECTION_RETRY\n" : "";
-        snprintf(client->lobby_event, sizeof(client->lobby_event),
-                 "%s%sQUESTION\t%u\t%u\t%u\t%d\t%s\n", start, retry,
+        snprintf(event, space_left,
+                 "%sQUESTION\t%u\t%u\t%u\t%d\t%s\n", retry,
                  lobby.game_id, lobby.round_id, lobby.question->id, SELECTION_SECONDS, lobby.question->fields);
     }
-    else if (lobby.phase == ROLES_ASSIGNED)
+    else if (lobby.phase == PLAYING && !client->eliminated)
     {
-        snprintf(client->lobby_event, sizeof(client->lobby_event), "%sROLE %s %s\n", start,
-                 client == lobby.main_player ? "MAIN" : "SECONDARY", lobby.main_player->username);
+        int is_main = client == lobby.main_player;
+        snprintf(event, space_left,
+                 "ROLE %s %s\nPLAYER_STATE %d %d\nROUND_QUESTION\t%u\t%u\t%u\t%d\t%s\n",
+                 is_main ? "MAIN" : "SECONDARY", lobby.main_username,
+                 client->score_cents, client->skips_left, lobby.game_id, lobby.round_id, lobby.question->id,
+                 is_main ? MAIN_SECONDS : SECONDARY_SECONDS, lobby.question->fields);
     }
-    else
-        snprintf(client->lobby_event, sizeof(client->lobby_event), "%sGAME_WON\n", start);
+    else if (lobby.phase == ROUND_FINISHED)
+    {
+        const char *status = client->eliminated ? "SPECTATOR" :
+                             client->answer == '\0' ? "TIMEOUT" : "ANSWERED";
+        snprintf(event, space_left, "ROUND_ENDED %s\n", status);
+    }
+    else if (lobby.phase == GAME_FINISHED)
+    {
+        if (lobby.winner_score_cents > 0)
+            snprintf(event, space_left, "GAME_WON %s %d\n", lobby.main_username, lobby.winner_score_cents);
+        else
+            snprintf(event, space_left, "GAME_WON\n");
+    }
 
-    client->response = client->lobby_event;
+    if (client->lobby_event[0] != '\0')
+        client->response = client->lobby_event;
+    client->pending_result_len = 0;
     client->lobby_update_pending = 0;
     client->game_started_pending = 0;
 }
@@ -519,8 +672,24 @@ int main()
     printf("Server is listening on port 8080...\n");
     while (1)
     {
-        if (lobby.phase == SELECTING)
-            retry_selection_if_needed(monotonic_time());
+        // Giới hạn số kết quả chờ ở các kết nối không đọc kịp.
+        for (int i = 0; i < MAX_CLIENTS; i++)
+        {
+            if (clients[i].fd != -1 && clients[i].result_buffer_full)
+                close_client(&clients[i]);
+        }
+
+        int64_t wake_at = 0;
+        if (lobby.phase == SELECTING || lobby.phase == PLAYING)
+        {
+            int64_t now = monotonic_time();
+            retry_selection_if_needed(now);
+            finish_round_if_ready(now);
+            if (lobby.phase == SELECTING)
+                wake_at = lobby.deadline;
+            else if (lobby.phase == PLAYING)
+                wake_at = now < lobby.secondary_deadline ? lobby.secondary_deadline : lobby.deadline;
+        }
 
         fd_set read_fds;
         fd_set write_fds;
@@ -547,9 +716,9 @@ int main()
 
         struct timeval timeout;
         struct timeval *wait_time = NULL;
-        if (lobby.phase == SELECTING)
+        if (wake_at != 0)
         {
-            int64_t remaining = lobby.deadline - monotonic_time();
+            int64_t remaining = wake_at - monotonic_time();
             int64_t microseconds = remaining > 0 ? (remaining + 999) / 1000 : 0;
             timeout.tv_sec = microseconds / 1000000;
             timeout.tv_usec = microseconds % 1000000;

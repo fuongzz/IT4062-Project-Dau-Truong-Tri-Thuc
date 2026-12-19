@@ -318,25 +318,173 @@ static void test_selection(void)
     expect_answer(an, clients, 2, 'B', "409 ALREADY_ANSWERED\n");
     expect_answer(binh, clients, 2, 'A', "200 OK\n");
     expect_answer(chi, clients, 2, 'A', "200 OK\n");
-    assert(lobby.round_id == 3 && !an->has_answered_selection);
+    assert(lobby.round_id == 3 && an->answer == '\0');
 
     expect_answer(an, clients, 3, 'A', "200 OK\n");
+    unsigned int selection_question = lobby.question->id;
     fake_now++;
     expect_answer(chi, clients, 3, 'B', "200 OK\n");
-    assert(lobby.phase == ROLES_ASSIGNED && lobby.main_player == chi && !binh->has_answered_selection);
-    expect_lobby_event(chi, "GAME_STARTED\nROLE MAIN Chi123\n");
-    expect_lobby_event(binh, "GAME_STARTED\nROLE SECONDARY Chi123\n");
-    expect_answer(binh, clients, 3, 'B', "409 ROUND_CLOSED\n");
+    assert(lobby.phase == PLAYING && lobby.main_player == chi && lobby.round_id == 4);
+    assert(lobby.question->id != selection_question);
+    assert(chi->answer == '\0' && binh->answer == '\0' && an->answer == '\0');
+    assert(chi->score_cents == 1000 && binh->score_cents == 1000);
+    assert(chi->skips_left == 2 && binh->skips_left == 2);
+    assert(lobby.secondary_deadline == fake_now + 30 * NS_PER_SECOND);
+    assert(lobby.deadline == fake_now + 60 * NS_PER_SECOND);
+    char packet[BUFFER_SIZE + 128];
+    snprintf(packet, sizeof(packet),
+             "GAME_STARTED\nROLE MAIN Chi123\nPLAYER_STATE 1000 2\nROUND_QUESTION\t%u\t4\t%u\t60\t%s\n",
+             lobby.game_id, lobby.question->id, lobby.question->fields);
+    expect_lobby_event(chi, packet);
+    snprintf(packet, sizeof(packet),
+             "GAME_STARTED\nROLE SECONDARY Chi123\nPLAYER_STATE 1000 2\nROUND_QUESTION\t%u\t4\t%u\t30\t%s\n",
+             lobby.game_id, lobby.question->id, lobby.question->fields);
+    expect_lobby_event(binh, packet);
+
+    expect_answer(binh, clients, 3, 'B', "409 STALE_ROUND\n");
+    fake_now += 5 * NS_PER_SECOND;
+    expect_answer(chi, clients, 4, 'B', "200 OK\n");
+    expect_answer(chi, clients, 4, 'A', "409 ALREADY_ANSWERED\n");
+    expect_answer(an, clients, 4, 'A', "200 OK\n");
+    assert(lobby.phase == PLAYING);
+    assert(fake_now < lobby.secondary_deadline);
+    expect_answer(binh, clients, 4, 'B', "200 OK\n");
+    assert(lobby.phase == PLAYING && lobby.round_id == 5);
+    assert(lobby.main_player == chi && chi->score_cents == 2000 && binh->score_cents == 1000);
+    assert(an->eliminated && an->score_cents == 0);
+    expect_lobby_event(an, "GAME_STARTED\nROUND_RESULT B WRONG 0 -1000\n");
+    snprintf(packet, sizeof(packet),
+             "ROUND_RESULT B MAIN 2000 1000\nROLE MAIN Chi123\nPLAYER_STATE 2000 2\nROUND_QUESTION\t%u\t5\t%u\t60\t%s\n",
+             lobby.game_id, lobby.question->id, lobby.question->fields);
+    expect_lobby_event(chi, packet);
+    snprintf(packet, sizeof(packet),
+             "ROUND_RESULT B CORRECT 1000 0\nROLE SECONDARY Chi123\nPLAYER_STATE 1000 2\nROUND_QUESTION\t%u\t5\t%u\t30\t%s\n",
+             lobby.game_id, lobby.question->id, lobby.question->fields);
+    expect_lobby_event(binh, packet);
+    expect_answer(chi, clients, 4, 'B', "409 STALE_ROUND\n");
+    expect_answer(an, clients, 5, 'B', "409 PLAYER_ELIMINATED\n");
+    finish_round_if_ready(fake_now + NS_PER_SECOND);
+    assert(!chi->lobby_update_pending && !binh->lobby_update_pending);
+
+    expect_answer(binh, clients, 5, 'B', "200 OK\n");
+    expect_answer(chi, clients, 5, 'B', "200 OK\n");
+    assert(lobby.phase == PLAYING && lobby.round_id == 6);
+    assert(chi->score_cents == 2000 && binh->score_cents == 1000);
+
+    fake_now = lobby.deadline - 1;
+    expect_answer(chi, clients, 6, 'B', "200 OK\n");
+    assert(lobby.phase == GAME_FINISHED && lobby.round_id == 6);
+    assert(chi->score_cents == 3000 && binh->eliminated);
+    expect_lobby_event(chi, "ROUND_RESULT B MAIN 2000 0\nROUND_RESULT B MAIN 3000 1000\n"
+                            "GAME_WON Chi123 3000\n");
+    expect_lobby_event(binh, "ROUND_RESULT B CORRECT 1000 0\nROUND_RESULT B TIMEOUT 0 -1000\n"
+                             "GAME_WON Chi123 3000\n");
+    expect_lobby_event(an, "ROUND_RESULT B SPECTATOR 0 0\nROUND_RESULT B SPECTATOR 0 0\n"
+                           "GAME_WON Chi123 3000\n");
+    expect_answer(chi, clients, 6, 'B', "409 ROUND_CLOSED\n");
+    assert(chi->score_cents == 3000);
 
     expect_reply(chi, clients, "LOGOUT", "200 OK\n");
-    assert(lobby.phase == SELECTING && lobby.round_id == 4);
     expect_reply(an, clients, "LOGOUT", "200 OK\n");
-    assert(lobby.phase == GAME_FINISHED);
-    expect_lobby_event(binh, "GAME_WON\n");
     expect_reply(binh, clients, "LOGOUT", "200 OK\n");
     assert(lobby.phase == WAITING);
     assert(unlink(QUESTION_FILE) == 0);
-    puts("ĐẠT: Hạn 30 giây, hỏi lại khi chưa ai đúng và chốt ngay khi có đáp án đúng đầu tiên.");
+    puts("ĐẠT: Người chính đúng, cộng điểm, loại người phụ sai, chuyển câu và công bố người thắng.");
+}
+
+static void test_secondary_disconnect(void)
+{
+    static Client clients[MAX_CLIENTS];
+    Client *main_player = &clients[0];
+    Client *departing = &clients[1];
+    Client *remaining = &clients[2];
+    main_player->account_id = 1;
+    departing->account_id = 2;
+    remaining->account_id = 3;
+    strcpy(main_player->username, "An123");
+    write_question_file("11\tCâu 1\tSai\tĐúng\tSai nữa\tSai tiếp\tB\n"
+                        "12\tCâu 2\tSai\tĐúng\tSai nữa\tSai tiếp\tB\n");
+
+    expect_reply(main_player, clients, "JOIN_GAME", "200 OK\n");
+    expect_reply(departing, clients, "JOIN_GAME", "200 OK\n");
+    expect_reply(remaining, clients, "JOIN_GAME", "200 OK\n");
+    expect_reply(main_player, clients, "START_GAME", "200 OK\n");
+    expect_answer(main_player, clients, 1, 'B', "200 OK\n");
+    expect_answer(departing, clients, 2, 'B', "200 OK\n");
+    departing->fd = open("/dev/null", O_RDONLY);
+    assert(departing->fd >= 0);
+    close_client(departing);
+    expect_answer(main_player, clients, 2, 'B', "200 OK\n");
+    expect_answer(remaining, clients, 2, 'B', "200 OK\n");
+    assert(lobby.phase == PLAYING && lobby.round_id == 3);
+    assert(main_player->score_cents == 2000 && remaining->score_cents == 1000);
+    assert(lobby.departed_secondary_points == 0);
+
+    expect_answer(remaining, clients, 3, 'B', "200 OK\n");
+    expect_answer(main_player, clients, 3, 'B', "200 OK\n");
+    assert(lobby.phase == PLAYING && main_player->score_cents == 2000);
+    expect_reply(main_player, clients, "LOGOUT", "200 OK\n");
+    expect_reply(remaining, clients, "LOGOUT", "200 OK\n");
+    assert(lobby.phase == WAITING);
+    assert(unlink(QUESTION_FILE) == 0);
+    puts("ĐẠT: Giữ điểm của người phụ mất kết nối để cộng đúng một lần, kể cả khi họ đã trả lời đúng.");
+}
+
+static void test_official_deadlines(void)
+{
+    static Client clients[MAX_CLIENTS];
+    Client *main_player = &clients[0];
+    Client *secondary = &clients[1];
+    write_question_file("11\tCâu 1\tSai\tĐúng\tSai nữa\tSai tiếp\tB\n"
+                        "12\tCâu 2\tSai\tĐúng\tSai nữa\tSai tiếp\tB\n");
+
+    enum { MAIN_TIMEOUT, MAIN_ANSWERS_LATE, MAIN_ANSWERS_EARLY };
+    for (int scenario = MAIN_TIMEOUT; scenario <= MAIN_ANSWERS_EARLY; scenario++)
+    {
+        main_player->account_id = 1;
+        secondary->account_id = 2;
+        expect_reply(main_player, clients, "JOIN_GAME", "200 OK\n");
+        expect_reply(secondary, clients, "JOIN_GAME", "200 OK\n");
+        expect_reply(main_player, clients, "START_GAME", "200 OK\n");
+        expect_answer(main_player, clients, 1, 'B', "200 OK\n");
+
+        if (scenario == MAIN_ANSWERS_EARLY)
+        {
+            fake_now = lobby.secondary_deadline - 1;
+            expect_answer(main_player, clients, 2, 'A', "200 OK\n");
+            assert(lobby.phase == PLAYING);
+            fake_now++;
+            finish_round_if_ready(fake_now);
+        }
+        else
+        {
+            fake_now = lobby.secondary_deadline;
+            finish_round_if_ready(fake_now);
+            assert(lobby.phase == PLAYING);
+            expect_answer(secondary, clients, 2, 'B', "409 ROUND_CLOSED\n");
+
+            fake_now = lobby.deadline - 1;
+            finish_round_if_ready(fake_now);
+            assert(lobby.phase == PLAYING);
+            if (scenario == MAIN_ANSWERS_LATE)
+                expect_answer(main_player, clients, 2, 'A', "200 OK\n");
+            else
+            {
+                fake_now++;
+                expect_answer(main_player, clients, 2, 'B', "409 ROUND_CLOSED\n");
+                finish_round_if_ready(fake_now);
+            }
+        }
+        assert(lobby.phase == ROUND_FINISHED);
+        expect_lobby_event(main_player, scenario == MAIN_TIMEOUT ? "GAME_STARTED\nROUND_ENDED TIMEOUT\n" :
+                                                                   "GAME_STARTED\nROUND_ENDED ANSWERED\n");
+        expect_lobby_event(secondary, "GAME_STARTED\nROUND_ENDED TIMEOUT\n");
+        expect_reply(main_player, clients, "LOGOUT", "200 OK\n");
+        expect_reply(secondary, clients, "LOGOUT", "200 OK\n");
+        assert(lobby.phase == WAITING);
+    }
+    assert(unlink(QUESTION_FILE) == 0);
+    puts("ĐẠT: Từ chối người phụ ở giây 30, chấp nhận người chính trước giây 60 và tự chốt khi hết hạn.");
 }
 
 int main()
@@ -352,6 +500,8 @@ int main()
     test_question_order();
     test_lobby();
     test_selection();
+    test_secondary_disconnect();
+    test_official_deadlines();
 
     assert(unlink(ACCOUNT_FILE) == 0);
     assert(rmdir("data") == 0);

@@ -119,6 +119,8 @@ static void show_error(const char *response)
         puts("Lượt trả lời này đã kết thúc.");
     else if (strcmp(response, "409 ALREADY_ANSWERED") == 0)
         puts("Câu trả lời của cậu đã được ghi nhận.");
+    else if (strcmp(response, "409 PLAYER_ELIMINATED") == 0)
+        puts("Bạn đã bị loại và có thể tiếp tục theo dõi cuộc thi.");
     else
         printf("Máy chủ trả lời: %s\n", response);
 }
@@ -190,7 +192,9 @@ static int show_question(char *line, unsigned int *game_id, unsigned int *round_
 {
     char *fields[9];
     char *saveptr;
-    strtok_r(line, "\t", &saveptr);
+    char *type = strtok_r(line, "\t", &saveptr);
+    if (type == NULL)
+        return 0;
     for (int i = 0; i < 9; i++)
     {
         fields[i] = strtok_r(NULL, "\t", &saveptr);
@@ -202,13 +206,43 @@ static int show_question(char *line, unsigned int *game_id, unsigned int *round_
 
     *game_id = (unsigned int)strtoul(fields[0], NULL, 10);
     *round_id = (unsigned int)strtoul(fields[1], NULL, 10);
-    printf("\nCâu hỏi chọn người chơi chính\n%s\n", fields[4]);
+    const char *heading = strcmp(type, "ROUND_QUESTION") == 0 ?
+        "Câu hỏi lượt chính thức" : "Câu hỏi chọn người chơi chính";
+    printf("\n%s\n%s\n", heading, fields[4]);
     for (int i = 0; i < 4; i++)
     {
         printf("%c. %s\n", 'A' + i, fields[i + 5]);
     }
     printf("Thời hạn của lượt: %s giây.\nĐáp án (A–D): ", fields[3]);
     fflush(stdout);
+    return 1;
+}
+
+static int show_round_result(const char *line)
+{
+    char correct_answer, status[16];
+    int score_cents, change;
+    if (sscanf(line, "ROUND_RESULT %c %15s %d %d", &correct_answer, status, &score_cents, &change) != 4)
+        return 0;
+
+    printf("\nĐáp án đúng: %c.\n", correct_answer);
+    if (strcmp(status, "SPECTATOR") == 0)
+        return 1;
+
+    if (strcmp(status, "MAIN") == 0 || strcmp(status, "CORRECT") == 0)
+        puts("Bạn trả lời đúng.");
+    else if (strcmp(status, "TIMEOUT") == 0)
+        puts("Bạn hết thời gian và bị loại khỏi cuộc thi.");
+    else if (strcmp(status, "WRONG") == 0)
+        puts("Bạn trả lời sai và bị loại khỏi cuộc thi.");
+
+    printf("Điểm của bạn: %d,%02d", score_cents / 100, score_cents % 100);
+    if (change != 0)
+    {
+        long long magnitude = change < 0 ? -(long long)change : change;
+        printf(" (%c%lld,%02lld)", change < 0 ? '-' : '+', magnitude / 100, magnitude % 100);
+    }
+    puts(".");
     return 1;
 }
 
@@ -254,7 +288,9 @@ static int run_lobby(int client_socket)
             if (result == 1)
             {
                 char role[8];
+                char winner[21];
                 int count;
+                int score_cents, skips_left;
                 if (sscanf(response, "LOBBY %d %7s", &count, role) == 2)
                 {
                     player_count = count;
@@ -269,7 +305,9 @@ static int run_lobby(int client_socket)
                     started = 1;
                     pending = NONE;
                 }
-                else if (started && strncmp(response, "QUESTION\t", sizeof("QUESTION\t") - 1) == 0)
+                else if (started &&
+                         (strncmp(response, "QUESTION\t", sizeof("QUESTION\t") - 1) == 0 ||
+                          strncmp(response, "ROUND_QUESTION\t", sizeof("ROUND_QUESTION\t") - 1) == 0))
                 {
                     if (!show_question(response, &game_id, &round_id))
                         return -1;
@@ -291,6 +329,38 @@ static int run_lobby(int client_socket)
                 {
                     printf("\nBạn là người chơi phụ. Người chơi chính: %s.\n",
                            response + sizeof("ROLE SECONDARY ") - 1);
+                    answer_open = 0;
+                }
+                else if (sscanf(response, "PLAYER_STATE %d %d", &score_cents, &skips_left) == 2)
+                {
+                    printf("Điểm của bạn: %d,%02d\nQuyền bỏ qua còn lại: %d\n",
+                           score_cents / 100, score_cents % 100, skips_left);
+                }
+                else if (strncmp(response, "ROUND_RESULT ", sizeof("ROUND_RESULT ") - 1) == 0)
+                {
+                    if (!show_round_result(response))
+                        return -1;
+                    answer_open = 0;
+                }
+                else if (strcmp(response, "ROUND_ENDED ANSWERED") == 0)
+                {
+                    puts("\nLượt chính thức đã chốt. Đáp án của bạn đã được ghi nhận.");
+                    answer_open = 0;
+                }
+                else if (strcmp(response, "ROUND_ENDED TIMEOUT") == 0)
+                {
+                    puts("\nLượt chính thức đã chốt. Bạn chưa trả lời trong thời hạn.");
+                    answer_open = 0;
+                }
+                else if (strcmp(response, "ROUND_ENDED SPECTATOR") == 0)
+                {
+                    puts("\nLượt chính thức đã chốt.");
+                    answer_open = 0;
+                }
+                else if (sscanf(response, "GAME_WON %20s %d", winner, &score_cents) == 2)
+                {
+                    printf("\nNgười chiến thắng: %s - %d,%02d điểm.\n",
+                           winner, score_cents / 100, score_cents % 100);
                     answer_open = 0;
                 }
                 else if (strcmp(response, "GAME_WON") == 0)
