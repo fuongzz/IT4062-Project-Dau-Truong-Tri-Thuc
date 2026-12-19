@@ -37,6 +37,8 @@ static ssize_t fake_send(int fd, const void *buffer, size_t size, int flags)
 {
     assert(fd == 42);
     (void)flags;
+    if (size > 2)
+        size = 2;
     assert(sent_size + size <= sizeof(sent));
     memcpy(sent + sent_size, buffer, size);
     sent_size += size;
@@ -47,7 +49,8 @@ static ssize_t fake_recv(int fd, void *buffer, size_t size, int flags)
 {
     assert(fd == 42);
     (void)flags;
-    if (size > incoming_size - incoming_offset) size = incoming_size - incoming_offset;
+    if (size > incoming_size - incoming_offset)
+        size = incoming_size - incoming_offset;
     memcpy(buffer, incoming + incoming_offset, size);
     incoming_offset += size;
     return (ssize_t)size;
@@ -103,50 +106,44 @@ static void end_console(char *text, size_t size)
     clearerr(stdin);
 }
 
-static void queue_message(char type, const char *text)
+static void test_account_menu(void)
 {
-    size_t length = strlen(text) + 1;
-    assert(incoming_size + length + 4 <= sizeof(incoming));
-    uint32_t header = htonl((uint32_t)length);
-    memcpy(incoming + incoming_size, &header, 4);
-    incoming[incoming_size + 4] = (unsigned char)type;
-    memcpy(incoming + incoming_size + 5, text, length - 1);
-    incoming_size += length + 4;
+    char text[4096];
+    begin_console("1\n/back\n"
+                  "1\nDemo123\nAbcd1234\nWrong123\n"
+                  "1\nDemo123\nAbcd1234\nAbcd1234\n"
+                  "2\nDemo123\nWrong123\n"
+                  "2\nDemo123\nAbcd1234\n"
+                  "1\n");
+
+    const char responses[] = "200 OK\n401 INVALID_CREDENTIALS\n200 OK\n200 OK\n";
+    incoming_size = sizeof(responses) - 1;
+    memcpy(incoming, responses, incoming_size);
+
+    int result = client_main();
+    end_console(text, sizeof(text));
+
+    assert(result == EXIT_SUCCESS && closed_count == 1);
+    assert(incoming_offset == incoming_size);
+    assert(strstr(text, "Mật khẩu xác nhận không khớp.") != NULL);
+    assert(strstr(text, "Đăng ký thành công!") != NULL);
+    assert(strstr(text, "Tên đăng nhập hoặc mật khẩu không đúng.") != NULL);
+    assert(strstr(text, "Chào mừng, Demo123!") != NULL);
+    assert(strstr(text, "1. Đăng xuất") != NULL);
+    assert(strstr(text, "Đăng xuất thành công.") != NULL);
+
+    const char commands[] = "REGISTER Demo123 Abcd1234\n"
+                            "LOGIN Demo123 Wrong123\n"
+                            "LOGIN Demo123 Abcd1234\n"
+                            "LOGOUT\n";
+    assert(sent_size == sizeof(commands) - 1);
+    assert(memcmp(sent, commands, sent_size) == 0);
+    puts("ĐẠT: Menu tại client, /back, xác nhận mật khẩu và gửi đủ từng lệnh.");
 }
 
-static void test_messages_and_replies(void)
+int main()
 {
-    const char *inputs[] = {"1\nAbcd1234\n", "2\nAbcd1234\n"};
-    for (size_t i = 0; i < sizeof(inputs) / sizeof(inputs[0]); i++)
-    {
-        char text[4096];
-        begin_console(inputs[i]);
-        queue_message(TEXT, "Chào bạn!\n");
-        queue_message(INPUT, "Lựa chọn: ");
-        queue_message(PASSWORD, "Mật khẩu: ");
-        queue_message(TEXT, "Xong!\n");
-        int result = client_main();
-        end_console(text, sizeof(text));
-        assert(result == EXIT_SUCCESS && closed_count == 1);
-        assert(incoming_offset == incoming_size);
-        assert(strstr(text, "Chào bạn!") != NULL);
-        assert(strstr(text, "Lựa chọn: ") != NULL);
-        assert(strstr(text, "Mật khẩu: ") != NULL);
-        assert(strstr(text, "Xong!") != NULL);
-        const unsigned char expected[] = {
-            0, 0, 0, 2, 'R', inputs[i][0],
-            0, 0, 0, 9, 'R', 'A', 'b', 'c', 'd', '1', '2', '3', '4'
-        };
-        assert(sent_size == sizeof(expected));
-        assert(memcmp(sent, expected, sizeof(expected)) == 0);
-        printf("ĐẠT: Chọn %c, hiển thị thông báo, gửi đúng dữ liệu và đóng kết nối.\n",
-               inputs[i][0]);
-    }
-}
-
-int main(void)
-{
-    test_messages_and_replies();
+    test_account_menu();
     puts("TẤT CẢ KIỂM THỬ MÁY KHÁCH ĐỀU ĐẠT.");
     return 0;
 }

@@ -1,159 +1,203 @@
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 #include <unistd.h>
-#include "accounts.h"
-#include "protocol.h"
+#include <errno.h>
+#include <fcntl.h>
+#include <sys/select.h>
+#include <sys/socket.h>
+#include <netinet/in.h>
 
-static int ask(int client, char type, const char *prompt, char *answer)
+#include "accounts.h"
+
+#define MAX_CLIENTS 100
+#define BUFFER_SIZE 1024
+
+typedef struct
 {
-    char reply_type;
-    return send_message(client, type, prompt) == 1 && receive_message(client, &reply_type, answer) == 1 && reply_type == REPLY;
+    int fd;
+    unsigned int account_id;
+    char input[BUFFER_SIZE];
+    size_t input_len;
+    int discard_until_newline;
+    const char *response;
+    size_t response_bytes_sent;
+} Client;
+
+static const char *handle_command(Client *client, const Client *clients, char *line)
+{
+    char *saveptr;
+    char *command = strtok_r(line, " \t\r", &saveptr);
+    if (command == NULL)
+        return "400 BAD_REQUEST\n";
+
+    char *username = strtok_r(NULL, " \t\r", &saveptr);
+    if (strcmp(command, "LOGOUT") == 0 && username == NULL)
+    {
+        if (client->account_id == 0)
+            return "401 NOT_LOGGED_IN\n";
+        client->account_id = 0;
+        return "200 OK\n";
+    }
+
+    char *password = strtok_r(NULL, " \t\r", &saveptr);
+    if (username == NULL || password == NULL || strtok_r(NULL, " \t\r", &saveptr) != NULL)
+        return "400 BAD_REQUEST\n";
+
+    if (strcmp(command, "REGISTER") == 0)
+    {
+        if (client->account_id != 0)
+            return "409 ALREADY_LOGGED_IN\n";
+        if (!valid_username(username))
+            return "400 INVALID_USERNAME\n";
+        if (!valid_password(password))
+            return "400 INVALID_PASSWORD\n";
+
+        int saved = account_register(username, password);
+        if (saved < 0)
+            return "500 SERVER_ERROR\n";
+        return saved == 1 ? "200 OK\n" : "409 USERNAME_TAKEN\n";
+    }
+
+    if (strcmp(command, "LOGIN") == 0)
+    {
+        if (client->account_id != 0)
+            return "409 ALREADY_LOGGED_IN\n";
+
+        unsigned int account_id;
+        int valid = account_login(username, password, &account_id);
+        if (valid < 0)
+            return "500 SERVER_ERROR\n";
+        if (valid == 0)
+            return "401 INVALID_CREDENTIALS\n";
+
+        for (size_t i = 0; i < MAX_CLIENTS; i++)
+        {
+            if (clients[i].account_id == account_id)
+                return "409 ALREADY_LOGGED_IN\n";
+        }
+        client->account_id = account_id;
+        return "200 OK\n";
+    }
+
+    return "400 BAD_REQUEST\n";
 }
 
-static int register_user(int client)
+static void process_next_line(Client *client, const Client *clients)
 {
-    char username[MESSAGE_SIZE], password[MESSAGE_SIZE] = {0};
-    char confirm[MESSAGE_SIZE] = {0};
-    int result = 0;
-
-    if (send_message(client, TEXT,
-                     "\n------------- ĐĂNG KÝ -------------\n"
-                     "Nhập /back để quay về menu chính.\n"
-                     "Tên đăng nhập: 3–20 ký tự A–Z, a–z, 0–9, _. Phân biệt hoa thường.\n") != 1)
-        goto done;
-
-    while (1)
+    char *newline = memchr(client->input, '\n', client->input_len);
+    if (newline == NULL)
     {
-        if (!ask(client, INPUT, "Tên đăng nhập: ", username))
-            goto done;
-        if (strcmp(username, "/back") == 0)
+        if (client->input_len == sizeof(client->input))
         {
-            result = 1;
-            goto done;
+            // Bỏ dòng quá dài cho tới khi gặp ký tự xuống dòng.
+            sodium_memzero(client->input, client->input_len);
+            client->input_len = 0;
+            client->discard_until_newline = 1;
         }
-        if (!valid_username(username))
-        {
-            if (send_message(client, TEXT, "Tên đăng nhập không hợp lệ.\n") != 1)
-                goto done;
-            continue;
-        }
-        int exists = account_exists(username);
-        if (exists < 0)
-        {
-            result = send_message(client, TEXT, "Không đọc được dữ liệu tài khoản.\n") == 1;
-            goto done;
-        }
-        if (exists == 0)
-            break;
-        if (send_message(client, TEXT, "Tên đăng nhập đã tồn tại.\n") != 1)
-            goto done;
+        return;
     }
 
-    if (send_message(client, TEXT,
-                     "Mật khẩu: 8–64 ký tự, có chữ hoa A–Z, chữ thường a–z và số.\n"
-                     "Chỉ được dùng A–Z, a–z, 0–9; không có khoảng trắng hay ký tự đặc biệt.\n") != 1)
-        goto done;
-
-    while (1)
+    size_t length = (size_t)(newline - client->input);
+    if (client->discard_until_newline || memchr(client->input, '\0', length) != NULL)
     {
-        if (!ask(client, PASSWORD, "Mật khẩu: ", password))
-            goto done;
-        if (strcmp(password, "/back") == 0)
-        {
-            result = 1;
-            goto done;
-        }
-        if (!valid_password(password))
-        {
-            if (send_message(client, TEXT, "Mật khẩu không đáp ứng quy tắc.\n") != 1)
-                goto done;
-            continue;
-        }
-        if (!ask(client, PASSWORD, "Xác nhận mật khẩu: ", confirm))
-            goto done;
-        if (strcmp(confirm, "/back") == 0)
-        {
-            result = 1;
-            goto done;
-        }
-        if (strcmp(password, confirm) == 0)
-            break;
-        if (send_message(client, TEXT, "Mật khẩu xác nhận không khớp. Hãy nhập lại.\n") != 1)
-            goto done;
-    }
-
-    int saved = account_register(username, password);
-    const char *message;
-    if (saved == 1)
-    {
-        message = "Đăng ký thành công! Vui lòng đăng nhập.\n";
-    }
-    else if (saved == 0)
-    {
-        message = "Tên đăng nhập đã tồn tại.\n";
+        client->response = "400 BAD_REQUEST\n";
     }
     else
     {
-        message = "Không lưu được tài khoản. Đăng ký thất bại.\n";
+        *newline = '\0';
+        client->response = handle_command(client, clients, client->input);
     }
-    result = send_message(client, TEXT, message) == 1;
-done:
-    sodium_memzero(password, sizeof(password));
-    sodium_memzero(confirm, sizeof(confirm));
-    return result;
+
+    size_t consumed = length + 1;
+    client->input_len -= consumed;
+    memmove(client->input, client->input + consumed, client->input_len);
+    sodium_memzero(client->input + client->input_len, consumed);
+    client->discard_until_newline = 0;
 }
 
-static int login_user(int client)
+static int is_temporary_io_error(void)
 {
-    char username[MESSAGE_SIZE], password[MESSAGE_SIZE] = {0};
-    if (send_message(client, TEXT,
-                     "\n------------ ĐĂNG NHẬP ------------\nNhập /back để quay về menu chính.\n") != 1)
+    return errno == EINTR || errno == EAGAIN || errno == EWOULDBLOCK;
+}
+
+// read_client() và write_client() trả 1 để giữ kết nối, 0 để đóng.
+static int read_client(Client *client, const Client *clients)
+{
+    char *input_tail = client->input + client->input_len;
+    size_t space_left = sizeof(client->input) - client->input_len;
+    ssize_t bytes_received = recv(client->fd, input_tail, space_left, 0);
+    if (bytes_received < 0)
+        return is_temporary_io_error();
+    if (bytes_received == 0)
         return 0;
-    if (!ask(client, INPUT, "Tên đăng nhập: ", username))
+
+    client->input_len += (size_t)bytes_received;
+    process_next_line(client, clients);
+    return 1;
+}
+
+static int write_client(Client *client, const Client *clients)
+{
+    size_t response_len = strlen(client->response);
+    const char *pending = client->response + client->response_bytes_sent;
+    size_t bytes_left = response_len - client->response_bytes_sent;
+    ssize_t bytes_sent = send(client->fd, pending, bytes_left, MSG_NOSIGNAL);
+    if (bytes_sent < 0)
+        return is_temporary_io_error();
+    if (bytes_sent == 0)
         return 0;
-    if (strcmp(username, "/back") == 0)
+
+    client->response_bytes_sent += (size_t)bytes_sent;
+    if (client->response_bytes_sent < response_len)
         return 1;
-    int received = ask(client, PASSWORD, "Mật khẩu: ", password);
-    if (!received || strcmp(password, "/back") == 0)
-    {
-        sodium_memzero(password, sizeof(password));
-        return received;
-    }
-    int valid = account_login(username, password);
-    sodium_memzero(password, sizeof(password));
-    if (valid != 1)
-    {
-        return send_message(client, TEXT, valid < 0 ? "Không đọc được dữ liệu tài khoản.\n" : "Tên đăng nhập hoặc mật khẩu không đúng.\n") == 1;
-    }
-    char message[MESSAGE_SIZE];
-    snprintf(message, sizeof(message), "Đăng nhập thành công!\nChào mừng, %.20s!\n", username);
-    return send_message(client, TEXT, message) == 1 ? 2 : 0;
+
+    client->response = NULL;
+    client->response_bytes_sent = 0;
+    // Dòng tiếp theo có thể đã nằm sẵn trong bộ đệm.
+    process_next_line(client, clients);
+    return 1;
 }
 
-static void serve_client(int client)
+static void close_client(Client *client)
 {
-    char choice[MESSAGE_SIZE];
-    const char *menu = "\n====================================\n"
-                       "       ĐẤU TRƯỜNG TRI THỨC\n"
-                       "====================================\n"
-                       "Chào mừng bạn đến với trò chơi!\n\n"
-                       "1. Đăng ký\n2. Đăng nhập\n"
-                       "------------------------------------\nLựa chọn: ";
-    while (ask(client, INPUT, menu, choice))
+    printf("Client %d disconnected.\n", client->fd);
+    close(client->fd);
+    sodium_memzero(client, sizeof(*client));
+    client->fd = -1;
+}
+
+static int set_nonblocking(int fd)
+{
+    int flags = fcntl(fd, F_GETFL);
+    return flags < 0 ? -1 : fcntl(fd, F_SETFL, flags | O_NONBLOCK);
+}
+
+static void accept_client(int listener, Client *clients)
+{
+    int fd = accept(listener, NULL, NULL);
+    if (fd == -1)
     {
-        if (strcmp(choice, "1") == 0)
-        {
-            if (!register_user(client))
-                break;
-        }
-        else if (strcmp(choice, "2") == 0)
-        {
-            if (login_user(client) != 1)
-                break;
-        }
-        else if (send_message(client, TEXT, "Lựa chọn không hợp lệ. Vui lòng nhập 1 hoặc 2.\n") != 1)
-            break;
+        if (!is_temporary_io_error())
+            perror("accept");
+        return;
     }
+
+    for (size_t i = 0; fd < FD_SETSIZE && i < MAX_CLIENTS; i++)
+    {
+        Client *client = &clients[i];
+        if (client->fd != -1)
+            continue;
+        if (set_nonblocking(fd) == -1)
+        {
+            perror("fcntl");
+            break;
+        }
+        client->fd = fd;
+        printf("Client %d connected.\n", fd);
+        return;
+    }
+    close(fd);
 }
 
 int main()
@@ -170,36 +214,103 @@ int main()
         perror("socket");
         return EXIT_FAILURE;
     }
+    if (listener >= FD_SETSIZE)
+    {
+        fprintf(stderr, "Socket máy chủ vượt giới hạn của select().\n");
+        close(listener);
+        return EXIT_FAILURE;
+    }
+    if (set_nonblocking(listener) == -1)
+    {
+        perror("fcntl");
+        close(listener);
+        return EXIT_FAILURE;
+    }
 
-    struct sockaddr_in addr;
-    memset(&addr, 0, sizeof(addr));
-    addr.sin_family = AF_INET;
-    addr.sin_addr.s_addr = INADDR_ANY;
-    addr.sin_port = htons(8080);
+    struct sockaddr_in server_addr = {0};
+    server_addr.sin_family = AF_INET;
+    server_addr.sin_port = htons(8080);
+    server_addr.sin_addr.s_addr = INADDR_ANY;
 
-    if (bind(listener, (struct sockaddr *)&addr, sizeof(addr)) == -1 || listen(listener, 5) == -1)
+    int opt = 1;
+    if (setsockopt(listener, SOL_SOCKET, SO_REUSEADDR, &opt, sizeof(opt)) == -1)
+    {
+        perror("setsockopt");
+        close(listener);
+        return EXIT_FAILURE;
+    }
+    if (bind(listener, (struct sockaddr *)&server_addr, sizeof(server_addr)) == -1 ||
+        listen(listener, MAX_CLIENTS) == -1)
     {
         perror("bind/listen");
         close(listener);
         return EXIT_FAILURE;
     }
 
-    printf("Server is listening on port 8080...\n");
+    static Client clients[MAX_CLIENTS];
+    for (size_t i = 0; i < MAX_CLIENTS; i++)
+    {
+        clients[i].fd = -1;
+    }
 
+    printf("Server is listening on port 8080...\n");
     while (1)
     {
-        int client = accept(listener, NULL, NULL);
-        if (client == -1)
+        fd_set read_fds;
+        fd_set write_fds;
+        FD_ZERO(&read_fds);
+        FD_ZERO(&write_fds);
+        FD_SET(listener, &read_fds);
+        int max_fd = listener;
+
+        for (size_t i = 0; i < MAX_CLIENTS; i++)
+        {
+            Client *client = &clients[i];
+            if (client->fd == -1)
+                continue;
+
+            // Gửi hết phản hồi trước khi xử lý lệnh tiếp theo.
+            if (client->response != NULL)
+                FD_SET(client->fd, &write_fds);
+            else
+                FD_SET(client->fd, &read_fds);
+            if (client->fd > max_fd)
+                max_fd = client->fd;
+        }
+
+        if (select(max_fd + 1, &read_fds, &write_fds, NULL, NULL) == -1)
         {
             if (errno == EINTR)
                 continue;
-            perror("accept");
+            perror("select");
             break;
         }
-        printf("Client connected.\n");
-        serve_client(client);
-        close(client);
-        printf("Client disconnected.\n");
+
+        for (size_t i = 0; i < MAX_CLIENTS; i++)
+        {
+            Client *client = &clients[i];
+            if (client->fd == -1)
+                continue;
+            if (FD_ISSET(client->fd, &write_fds))
+            {
+                if (!write_client(client, clients))
+                    close_client(client);
+            }
+            else if (FD_ISSET(client->fd, &read_fds))
+            {
+                if (!read_client(client, clients))
+                    close_client(client);
+            }
+        }
+
+        if (FD_ISSET(listener, &read_fds))
+            accept_client(listener, clients);
+    }
+
+    for (size_t i = 0; i < MAX_CLIENTS; i++)
+    {
+        if (clients[i].fd != -1)
+            close_client(&clients[i]);
     }
     close(listener);
     return EXIT_FAILURE;

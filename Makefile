@@ -11,26 +11,23 @@ endif
 
 SERVER = src/server
 CLIENT = src/client
-TESTS  = tests/test_protocol tests/test_client tests/test_accounts tests/test_server
+TESTS  = tests/test_client tests/test_accounts tests/test_server
 
 all: $(SERVER) $(CLIENT)
 
-$(SERVER): src/server.c src/accounts.h src/protocol.h
+$(SERVER): src/server.c src/accounts.h
 	$(CC) $(CFLAGS) -o $@ src/server.c $(LDFLAGS) -lsodium
 
-$(CLIENT): src/client.c src/protocol.h
+$(CLIENT): src/client.c
 	$(CC) $(CFLAGS) -o $@ src/client.c
 
-tests/test_protocol: tests/test_protocol.c src/protocol.h
-	$(CC) $(CFLAGS) -o $@ $<
-
-tests/test_client: tests/test_client.c src/client.c src/protocol.h
+tests/test_client: tests/test_client.c src/client.c
 	$(CC) $(CFLAGS) -o $@ $<
 
 tests/test_accounts: tests/test_accounts.c src/accounts.h
 	$(CC) $(CFLAGS) -o $@ $< $(LDFLAGS) -lsodium
 
-tests/test_server: tests/test_server.c src/server.c src/accounts.h src/protocol.h
+tests/test_server: tests/test_server.c src/server.c src/accounts.h
 	$(CC) $(CFLAGS) -o $@ $< $(LDFLAGS) -lsodium
 
 test: $(TESTS)

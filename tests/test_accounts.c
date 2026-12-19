@@ -4,30 +4,39 @@
 #include <unistd.h>
 #include "../src/accounts.h"
 
-static void clear_accounts()
+static void clear_accounts(void)
 {
     FILE *file = fopen(ACCOUNT_FILE, "w");
     assert(file != NULL);
     assert(fclose(file) == 0);
 }
 
-static void test_username()
+static void test_username(void)
 {
     assert(valid_username("An_123") == 1);
     assert(valid_username("abc") == 1);
     assert(valid_username("abcdefghijklmnopqrst") == 1);
-    const char *invalid[] = {"", "ab", "abcdefghijklmnopqrstu", "An 123", "An-123", "An.123", "An\t123", "Nguyễn"};
+    const char *invalid[] = {
+        "", "ab", "abcdefghijklmnopqrstu", "An 123", "An-123", "An.123", "An\t123", "Nguyễn"
+    };
     for (size_t i = 0; i < sizeof(invalid) / sizeof(invalid[0]); i++)
+    {
         assert(valid_username(invalid[i]) == 0);
+    }
     puts("ĐẠT: Quy tắc tên đăng nhập và giới hạn độ dài.");
 }
 
-static void test_password()
+static void test_password(void)
 {
     assert(valid_password("Abcd1234") == 1);
-    const char *invalid[] = {"", "Abc1234", "abcd1234", "ABCD1234", "Abcdefgh", " Abcd1234", "Abcd1234 ", "Abcd 1234", "Abcd_1234", "Abcd1234!", "Abcd1234é"};
+    const char *invalid[] = {
+        "", "Abc1234", "abcd1234", "ABCD1234", "Abcdefgh", " Abcd1234",
+        "Abcd1234 ", "Abcd 1234", "Abcd_1234", "Abcd1234!", "Abcd1234é"
+    };
     for (size_t i = 0; i < sizeof(invalid) / sizeof(invalid[0]); i++)
+    {
         assert(valid_password(invalid[i]) == 0);
+    }
 
     char boundary[66];
     memset(boundary, 'a', sizeof(boundary));
@@ -40,7 +49,7 @@ static void test_password()
     puts("ĐẠT: Ký tự mật khẩu hợp lệ, thành phần bắt buộc và giới hạn độ dài.");
 }
 
-static void test_register_and_login()
+static void test_register_and_login(void)
 {
     clear_accounts();
     assert(account_register("An123", "Abcd1234") == 1);
@@ -51,12 +60,16 @@ static void test_register_and_login()
     assert(account_exists("An123") == 1);
     assert(account_exists("AN123") == 0);
     assert(account_exists("Invalid123") == 0);
-    assert(account_login("An123", "Abcd1234") == 1);
-    assert(account_login("An123", "Wrong123") == 0);
-    assert(account_login("AN123", "Abcd1234") == 0);
-    assert(account_login("Unknown123", "Abcd1234") == 0);
+    unsigned int account_id = 0;
+    assert(account_login("An123", "Wrong123", &account_id) == 0);
+    assert(account_id == 0);
+    assert(account_login("An123", "Abcd1234", &account_id) == 1);
+    assert(account_id == 1);
+    assert(account_login("AN123", "Abcd1234", NULL) == 0);
+    assert(account_login("Unknown123", "Abcd1234", NULL) == 0);
 
-    Account first, second;
+    Account first;
+    Account second;
     unsigned int max_id;
     assert(find_account("An123", &first, &max_id) == 1);
     assert(first.id == 1 && max_id == 2);
@@ -67,11 +80,10 @@ static void test_register_and_login()
     assert(strcmp(first.password_hash, second.password_hash) != 0);
 
     assert(accounts_init() == 0);
-    assert(account_login("An123", "Abcd1234") == 1);
-    assert(account_login("an123", "Abcd1234") == 1);
+    assert(account_login("An123", "Abcd1234", NULL) == 1);
+    assert(account_login("an123", "Abcd1234", NULL) == 1);
     puts("ĐẠT: Đăng ký, tên trùng, phân biệt hoa thường, ID, băm mật khẩu, đăng nhập và lưu tài khoản.");
 }
-
 
 int main()
 {
