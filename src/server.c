@@ -41,6 +41,7 @@ typedef struct
     size_t pending_result_len;
     int result_buffer_full;
     char answer;
+    unsigned int answer_order;
     int eliminated;
     int score_cents;
     int skips_left;
@@ -51,8 +52,8 @@ typedef enum
     WAITING,
     SELECTING,
     PLAYING,
-    ROUND_FINISHED,
-    GAME_FINISHED
+    GAME_FINISHED,
+    GAME_WITHOUT_WINNER
 } GamePhase;
 
 typedef struct
@@ -64,12 +65,15 @@ typedef struct
     unsigned int round_id;
     int64_t deadline;
     int64_t secondary_deadline;
+    unsigned int answer_order;
     int departed_secondary_points;
+    int main_round_points;
     int winner_score_cents;
     QuestionBank questions;
     const Question *question;
     Client *main_player;
     char main_username[USERNAME_MAX + 1];
+    char winner_username[USERNAME_MAX + 1];
 } Lobby;
 
 static Lobby lobby;
@@ -106,6 +110,7 @@ static int64_t monotonic_time(void)
 static void open_question(void)
 {
     lobby.round_id++;
+    lobby.answer_order = 0;
     lobby.question = next_question(&lobby.questions);
     for (int i = 0; i < lobby.player_count; i++)
     {
@@ -130,6 +135,7 @@ static void start_official_round(Client *main_player, int64_t now)
     lobby.secondary_deadline = now + SECONDARY_SECONDS * NS_PER_SECOND;
     lobby.deadline = now + MAIN_SECONDS * NS_PER_SECOND;
     lobby.departed_secondary_points = 0;
+    lobby.main_round_points = main_player->score_cents;
     open_question();
 }
 
@@ -156,6 +162,26 @@ static void queue_round_result(Client *client, char correct_answer, const char *
     client->pending_result_len += (size_t)length;
 }
 
+static int eliminate_player(Client *player, char correct_answer)
+{
+    int lost_points = player->score_cents;
+    player->score_cents = 0;
+    player->eliminated = 1;
+    queue_round_result(player, correct_answer, player->answer == '\0' ? "TIMEOUT" : "WRONG", -lost_points);
+    return lost_points;
+}
+
+static void finish_game(const Client *winner)
+{
+    lobby.phase = winner == NULL ? GAME_WITHOUT_WINNER : GAME_FINISHED;
+    if (winner != NULL)
+    {
+        strcpy(lobby.winner_username, winner->username);
+        lobby.winner_score_cents = winner->score_cents;
+    }
+    notify_lobby();
+}
+
 static void resolve_correct_main(int64_t now)
 {
     char correct_answer = lobby.question->answer;
@@ -176,27 +202,62 @@ static void resolve_correct_main(int64_t now)
             queue_round_result(player, correct_answer, "CORRECT", 0);
         }
         else
-        {
-            int transferred = player->score_cents;
-            gain += transferred;
-            player->score_cents = 0;
-            player->eliminated = 1;
-            queue_round_result(player, correct_answer, player->answer == '\0' ? "TIMEOUT" : "WRONG", -transferred);
-        }
+            gain += eliminate_player(player, correct_answer);
     }
 
     lobby.main_player->score_cents += gain;
     queue_round_result(lobby.main_player, correct_answer, "MAIN", gain);
     if (secondary_remaining > 0)
-    {
         start_official_round(lobby.main_player, now);
-    }
     else
+        finish_game(lobby.main_player);
+}
+
+static int compare_answer_order(const void *left, const void *right)
+{
+    const Client *first = *(Client *const *)left;
+    const Client *second = *(Client *const *)right;
+    return (first->answer_order > second->answer_order) - (first->answer_order < second->answer_order);
+}
+
+static void resolve_failed_main(int64_t now)
+{
+    char correct_answer = lobby.question->answer;
+    Client *correct_players[MAX_CLIENTS];
+    int correct_count = 0;
+
+    for (int i = 0; i < lobby.player_count; i++)
     {
-        lobby.winner_score_cents = lobby.main_player->score_cents;
-        lobby.phase = GAME_FINISHED;
-        notify_lobby();
+        Client *player = lobby.players[i];
+        if (player->eliminated)
+            queue_round_result(player, correct_answer, "SPECTATOR", 0);
+        else if (player != lobby.main_player && player->answer == correct_answer)
+            correct_players[correct_count++] = player;
+        else
+            eliminate_player(player, correct_answer);
     }
+
+    if (correct_count == 0)
+    {
+        finish_game(NULL);
+        return;
+    }
+
+    qsort(correct_players, (size_t)correct_count, sizeof(correct_players[0]), compare_answer_order);
+    int share = lobby.main_round_points / correct_count;
+    int remainder = lobby.main_round_points % correct_count;
+    for (int i = 0; i < correct_count; i++)
+    {
+        Client *player = correct_players[i];
+        int gain = share + (i < remainder);
+        player->score_cents += gain;
+        queue_round_result(player, correct_answer, "CORRECT", gain);
+    }
+
+    if (correct_count == 1)
+        finish_game(correct_players[0]);
+    else
+        start_official_round(correct_players[0], now);
 }
 
 static void finish_round_if_ready(int64_t now)
@@ -211,10 +272,7 @@ static void finish_round_if_ready(int64_t now)
     if (lobby.main_player != NULL && lobby.main_player->answer == lobby.question->answer)
         resolve_correct_main(now);
     else
-    {
-        lobby.phase = ROUND_FINISHED;
-        notify_lobby();
-    }
+        resolve_failed_main(now);
 }
 
 static void retry_selection_if_needed(int64_t now)
@@ -355,6 +413,8 @@ static const char *handle_answer(Client *client, const char *game, const char *r
         return "409 ALREADY_ANSWERED\n";
 
     client->answer = answer[0];
+    // Vòng lặp xử lý tuần tự nên thứ tự này phân định cả các đáp án cùng thời điểm.
+    client->answer_order = ++lobby.answer_order;
     if (lobby.phase == PLAYING)
         finish_round_if_ready(now);
     else if (client->answer == lobby.question->answer)
@@ -399,19 +459,15 @@ static void prepare_lobby_event(Client *client)
                  client->score_cents, client->skips_left, lobby.game_id, lobby.round_id, lobby.question->id,
                  is_main ? MAIN_SECONDS : SECONDARY_SECONDS, lobby.question->fields);
     }
-    else if (lobby.phase == ROUND_FINISHED)
-    {
-        const char *status = client->eliminated ? "SPECTATOR" :
-                             client->answer == '\0' ? "TIMEOUT" : "ANSWERED";
-        snprintf(event, space_left, "ROUND_ENDED %s\n", status);
-    }
     else if (lobby.phase == GAME_FINISHED)
     {
         if (lobby.winner_score_cents > 0)
-            snprintf(event, space_left, "GAME_WON %s %d\n", lobby.main_username, lobby.winner_score_cents);
+            snprintf(event, space_left, "GAME_WON %s %d\n", lobby.winner_username, lobby.winner_score_cents);
         else
             snprintf(event, space_left, "GAME_WON\n");
     }
+    else if (lobby.phase == GAME_WITHOUT_WINNER)
+        snprintf(event, space_left, "GAME_NO_WINNER\n");
 
     if (client->lobby_event[0] != '\0')
         client->response = client->lobby_event;

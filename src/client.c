@@ -342,21 +342,6 @@ static int run_lobby(int client_socket)
                         return -1;
                     answer_open = 0;
                 }
-                else if (strcmp(response, "ROUND_ENDED ANSWERED") == 0)
-                {
-                    puts("\nLượt chính thức đã chốt. Đáp án của bạn đã được ghi nhận.");
-                    answer_open = 0;
-                }
-                else if (strcmp(response, "ROUND_ENDED TIMEOUT") == 0)
-                {
-                    puts("\nLượt chính thức đã chốt. Bạn chưa trả lời trong thời hạn.");
-                    answer_open = 0;
-                }
-                else if (strcmp(response, "ROUND_ENDED SPECTATOR") == 0)
-                {
-                    puts("\nLượt chính thức đã chốt.");
-                    answer_open = 0;
-                }
                 else if (sscanf(response, "GAME_WON %20s %d", winner, &score_cents) == 2)
                 {
                     printf("\nNgười chiến thắng: %s - %d,%02d điểm.\n",
@@ -366,6 +351,11 @@ static int run_lobby(int client_socket)
                 else if (strcmp(response, "GAME_WON") == 0)
                 {
                     puts("\nBạn thắng vì là người chơi duy nhất còn lại.");
+                    answer_open = 0;
+                }
+                else if (strcmp(response, "GAME_NO_WINNER") == 0)
+                {
+                    puts("\nCuộc thi kết thúc. Không có người chiến thắng.");
                     answer_open = 0;
                 }
                 else if (strcmp(response, "200 OK") == 0)

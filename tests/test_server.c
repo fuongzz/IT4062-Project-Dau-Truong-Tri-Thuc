@@ -475,16 +475,118 @@ static void test_official_deadlines(void)
                 finish_round_if_ready(fake_now);
             }
         }
-        assert(lobby.phase == ROUND_FINISHED);
-        expect_lobby_event(main_player, scenario == MAIN_TIMEOUT ? "GAME_STARTED\nROUND_ENDED TIMEOUT\n" :
-                                                                   "GAME_STARTED\nROUND_ENDED ANSWERED\n");
-        expect_lobby_event(secondary, "GAME_STARTED\nROUND_ENDED TIMEOUT\n");
+        assert(lobby.phase == GAME_WITHOUT_WINNER);
+        expect_lobby_event(main_player, scenario == MAIN_TIMEOUT ?
+            "GAME_STARTED\nROUND_RESULT B TIMEOUT 0 -1000\nGAME_NO_WINNER\n" :
+            "GAME_STARTED\nROUND_RESULT B WRONG 0 -1000\nGAME_NO_WINNER\n");
+        expect_lobby_event(secondary, "GAME_STARTED\nROUND_RESULT B TIMEOUT 0 -1000\nGAME_NO_WINNER\n");
         expect_reply(main_player, clients, "LOGOUT", "200 OK\n");
         expect_reply(secondary, clients, "LOGOUT", "200 OK\n");
         assert(lobby.phase == WAITING);
     }
     assert(unlink(QUESTION_FILE) == 0);
     puts("ĐẠT: Từ chối người phụ ở giây 30, chấp nhận người chính trước giây 60 và tự chốt khi hết hạn.");
+}
+
+static void test_failed_main_redistribution(void)
+{
+    static Client clients[MAX_CLIENTS];
+    Client *an = &clients[0];
+    Client *binh = &clients[1];
+    Client *chi = &clients[2];
+    Client *dung = &clients[3];
+    Client *giang = &clients[4];
+    strcpy(binh->username, "Binh123");
+    strcpy(dung->username, "Dung123");
+    write_question_file("11\tCâu 1\tSai\tĐúng\tSai nữa\tSai tiếp\tB\n"
+                        "12\tCâu 2\tSai\tĐúng\tSai nữa\tSai tiếp\tB\n");
+
+    for (int i = 0; i < 5; i++)
+    {
+        clients[i].account_id = (unsigned int)i + 1;
+        expect_reply(&clients[i], clients, "JOIN_GAME", "200 OK\n");
+    }
+    expect_reply(an, clients, "START_GAME", "200 OK\n");
+    expect_answer(an, clients, 1, 'B', "200 OK\n");
+    expect_answer(an, clients, 2, 'A', "200 OK\n");
+    assert(lobby.phase == PLAYING);
+    expect_answer(giang, clients, 2, 'A', "200 OK\n");
+    // Cùng mốc đồng hồ, Dũng gửi trước dù đứng sau trong bảng client.
+    expect_answer(dung, clients, 2, 'B', "200 OK\n");
+    expect_answer(binh, clients, 2, 'B', "200 OK\n");
+    expect_answer(chi, clients, 2, 'B', "200 OK\n");
+
+    assert(lobby.phase == PLAYING && lobby.round_id == 3 && lobby.main_player == dung);
+    assert(an->eliminated && an->score_cents == 0 && giang->eliminated && giang->score_cents == 0);
+    assert(dung->score_cents == 1334 && binh->score_cents == 1333 && chi->score_cents == 1333);
+    assert(dung->skips_left == 2 && dung->answer == '\0');
+    expect_answer(an, clients, 3, 'B', "409 PLAYER_ELIMINATED\n");
+    expect_answer(dung, clients, 2, 'B', "409 STALE_ROUND\n");
+    expect_lobby_event(an, "GAME_STARTED\nROUND_RESULT B WRONG 0 -1000\n");
+    char packet[BUFFER_SIZE + 128];
+    snprintf(packet, sizeof(packet),
+             "GAME_STARTED\nROUND_RESULT B CORRECT 1334 334\nROLE MAIN Dung123\n"
+             "PLAYER_STATE 1334 2\nROUND_QUESTION\t%u\t3\t%u\t60\t%s\n",
+             lobby.game_id, lobby.question->id, lobby.question->fields);
+    expect_lobby_event(dung, packet);
+
+    expect_answer(dung, clients, 3, 'A', "200 OK\n");
+    expect_answer(binh, clients, 3, 'B', "200 OK\n");
+    expect_answer(chi, clients, 3, 'A', "200 OK\n");
+    assert(lobby.phase == GAME_FINISHED && lobby.round_id == 3);
+    assert(binh->score_cents == 2667 && dung->eliminated && chi->eliminated);
+    expect_lobby_event(binh, "GAME_STARTED\nROUND_RESULT B CORRECT 1333 333\n"
+                             "ROUND_RESULT B CORRECT 2667 1334\nGAME_WON Binh123 2667\n");
+
+    for (int i = 0; i < 5; i++)
+    {
+        expect_reply(&clients[i], clients, "LOGOUT", "200 OK\n");
+    }
+    assert(lobby.phase == WAITING);
+    assert(unlink(QUESTION_FILE) == 0);
+    puts("ĐẠT: Chỉ chia quỹ điểm người chính, xử lý phần dư theo thứ tự nhận và đổi vai.");
+}
+
+static void test_failed_main_single_survivor(void)
+{
+    static Client clients[MAX_CLIENTS];
+    Client *main_player = &clients[0];
+    Client *secondary = &clients[1];
+    write_question_file("11\tCâu 1\tSai\tĐúng\tSai nữa\tSai tiếp\tB\n"
+                        "12\tCâu 2\tSai\tĐúng\tSai nữa\tSai tiếp\tB\n");
+
+    for (int disconnect = 0; disconnect <= 1; disconnect++)
+    {
+        main_player->account_id = 1;
+        secondary->account_id = 2;
+        strcpy(secondary->username, "Binh123");
+        expect_reply(main_player, clients, "JOIN_GAME", "200 OK\n");
+        expect_reply(secondary, clients, "JOIN_GAME", "200 OK\n");
+        expect_reply(main_player, clients, "START_GAME", "200 OK\n");
+        expect_answer(main_player, clients, 1, 'B', "200 OK\n");
+        if (disconnect)
+        {
+            expect_answer(main_player, clients, 2, 'B', "200 OK\n");
+            main_player->fd = open("/dev/null", O_RDONLY);
+            assert(main_player->fd >= 0);
+            close_client(main_player);
+        }
+        expect_answer(secondary, clients, 2, 'B', "200 OK\n");
+        if (!disconnect)
+        {
+            assert(lobby.phase == PLAYING);
+            fake_now = lobby.deadline;
+            finish_round_if_ready(fake_now);
+            expect_lobby_event(main_player, "GAME_STARTED\nROUND_RESULT B TIMEOUT 0 -1000\nGAME_WON Binh123 2000\n");
+            expect_reply(main_player, clients, "LOGOUT", "200 OK\n");
+        }
+        assert(lobby.phase == GAME_FINISHED && secondary->score_cents == 2000);
+        expect_lobby_event(secondary, "GAME_STARTED\nROUND_RESULT B CORRECT 2000 1000\nGAME_WON Binh123 2000\n");
+        expect_reply(secondary, clients, "LOGOUT", "200 OK\n");
+        assert(lobby.phase == WAITING);
+    }
+    assert(unlink(QUESTION_FILE) == 0);
+    puts("ĐẠT: Người phụ đúng duy nhất nhận toàn bộ quỹ và thắng khi người chính hết giờ hoặc mất kết nối.");
 }
 
 int main()
@@ -502,6 +604,8 @@ int main()
     test_selection();
     test_secondary_disconnect();
     test_official_deadlines();
+    test_failed_main_redistribution();
+    test_failed_main_single_survivor();
 
     assert(unlink(ACCOUNT_FILE) == 0);
     assert(rmdir("data") == 0);
