@@ -114,7 +114,7 @@ static void test_account_menu(void)
                   "1\nDemo123\nAbcd1234\nAbcd1234\n"
                   "2\nDemo123\nWrong123\n"
                   "2\nDemo123\nAbcd1234\n"
-                  "1\n");
+                  "2\n");
 
     const char responses[] = "200 OK\n401 INVALID_CREDENTIALS\n200 OK\n200 OK\n";
     incoming_size = sizeof(responses) - 1;
@@ -129,7 +129,8 @@ static void test_account_menu(void)
     assert(strstr(text, "Đăng ký thành công!") != NULL);
     assert(strstr(text, "Tên đăng nhập hoặc mật khẩu không đúng.") != NULL);
     assert(strstr(text, "Chào mừng, Demo123!") != NULL);
-    assert(strstr(text, "1. Đăng xuất") != NULL);
+    assert(strstr(text, "1. Vào phòng chờ") != NULL);
+    assert(strstr(text, "2. Đăng xuất") != NULL);
     assert(strstr(text, "Đăng xuất thành công.") != NULL);
 
     const char commands[] = "REGISTER Demo123 Abcd1234\n"

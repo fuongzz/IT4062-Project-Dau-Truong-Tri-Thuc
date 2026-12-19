@@ -142,9 +142,10 @@ Trong công thức trên, `floor(x)` là lấy số nguyên xuống; vì điểm
 
 - Client và server trao đổi lệnh văn bản theo dòng qua TCP. Server dùng `select()` với socket nonblocking và quản lý tối đa 100 kết nối đồng thời.
 - Đã triển khai đăng ký, đăng nhập và đăng xuất trên terminal. Tài khoản được lưu qua các lần khởi động. Phiên đăng nhập gắn với kết nối và được giải phóng khi đăng xuất hoặc ngắt kết nối.
+- Đã triển khai một phòng chờ chung. Client nhận cập nhật số người và quyền chủ phòng. Chủ phòng có thể bắt đầu khi có ít nhất hai người. Phần phát câu hỏi và luật chơi đang được triển khai sau.
 - `make test` chạy ba bộ kiểm thử client, tài khoản và server, gồm ghép/tách dòng TCP, gửi thiếu byte và từ chối phiên trùng.
 
-## 8. Chạy thử chức năng tài khoản trên terminal
+## 8. Chạy thử tài khoản và phòng chờ trên terminal
 
 Bản hiện tại dùng C, TCP và libsodium trên Linux/Ubuntu, WSL hoặc macOS. Server quản lý tối đa **100 kết nối TCP đồng thời** qua `select()`, cổng `8080`. Client kết nối `127.0.0.1`.
 
@@ -179,11 +180,17 @@ Menu chính có `1. Đăng ký` và `2. Đăng nhập`; lựa chọn khác sẽ 
 
 - Tên đăng nhập: 3–20 ký tự ASCII thuộc `A–Z`, `a–z`, `0–9`, `_`; **phân biệt hoa thường**, đồng thời là tên hiển thị. `An123` và `an123` là hai tài khoản khác nhau.
 - Mật khẩu: 8–64 ký tự, chỉ gồm `A–Z`, `a–z`, `0–9`; có ít nhất một chữ hoa, một chữ thường và một chữ số. Khoảng trắng, dấu `_`, ký tự đặc biệt và chữ có dấu đều không hợp lệ.
-- Đăng ký cần xác nhận mật khẩu. Thành công thì quay về menu để đăng nhập. Đăng nhập sai thì báo lỗi và về menu chính. Đăng nhập thành công thì hiện lời chào và mở menu có mục `1. Đăng xuất`. Đăng xuất đưa người dùng về menu chính trên cùng kết nối. Mỗi tài khoản chỉ có một phiên hoạt động. Phiên được giải phóng khi đăng xuất hoặc ngắt kết nối.
+- Đăng ký cần xác nhận mật khẩu. Thành công thì quay về menu để đăng nhập. Đăng nhập sai thì báo lỗi và về menu chính. Đăng nhập thành công thì hiện lời chào và mở menu `1. Vào phòng chờ` và `2. Đăng xuất`. Đăng xuất đưa người dùng về menu chính trên cùng kết nối. Mỗi tài khoản chỉ có một phiên hoạt động. Phiên được giải phóng khi đăng xuất hoặc ngắt kết nối.
 
 Server tự tạo `data/accounts.tsv`. Luôn chạy từ gốc repo như trên để dùng chung một file dữ liệu. Mỗi dòng gồm `id`, `username`, `password_hash`, phân cách bằng tab; không có dòng tiêu đề. Mật khẩu được băm Argon2id bằng libsodium; chuỗi lưu chứa cả salt và tham số băm. Tài khoản vẫn còn khi khởi động lại server.
 
-### Giao thức tài khoản
+### Thử phòng chờ
+
+Mở hai client và đăng nhập bằng hai tài khoản khác nhau. Chọn **Vào phòng chờ** trên cả hai. Màn hình chỉ hiển thị số người và các lựa chọn theo vai trò. Người vào đầu tiên là chủ phòng và có thể chọn **Bắt đầu cuộc thi** hoặc **Rời phòng**. Người chơi còn lại chỉ có mục **Rời phòng**.
+
+Khi chủ phòng rời hoặc mất kết nối, người vào sớm nhất còn lại tự nhận quyền chủ phòng. Khi có ít nhất hai người và chủ phòng chọn bắt đầu, cả hai client hiện **Cuộc thi đã bắt đầu**. Có thể thoát bằng Ctrl+D hoặc Ctrl+C. Khi tất cả người tham gia đã ngắt kết nối, phòng mở lại.
+
+### Giao thức tài khoản và phòng chờ
 
 Client hiển thị menu tại terminal rồi gửi một lệnh văn bản. Mỗi lệnh và phản hồi kết thúc bằng LF (`\n`). Server cũng chấp nhận lệnh kết thúc bằng CRLF. Mỗi dòng lệnh có tối đa 1023 byte trước LF.
 
@@ -192,5 +199,10 @@ Client hiển thị menu tại terminal rồi gửi một lệnh văn bản. M�
 | `REGISTER <username> <password>` | `200 OK` |
 | `LOGIN <username> <password>` | `200 OK` |
 | `LOGOUT` | `200 OK` |
+| `JOIN_GAME` | `200 OK` |
+| `LEAVE_GAME` | `200 OK` |
+| `START_GAME` | `200 OK` |
+
+Server tự gửi `LOBBY <số_người> <HOST|PLAYER>` cho người trong phòng mỗi khi trạng thái phòng đổi, và `GAME_STARTED` khi cuộc thi bắt đầu. Client cập nhật menu ngay cả khi đang chờ nhập.
 
 Server trả một dòng lỗi khi cần, ví dụ `400 BAD_REQUEST`, `401 INVALID_CREDENTIALS` hoặc `409 ALREADY_LOGGED_IN`. Server ghép dữ liệu cho đến hết dòng và xử lý các lệnh theo thứ tự nhận trên từng kết nối. `src/accounts.h` kiểm tra quy tắc, đọc/ghi và xác thực tài khoản.

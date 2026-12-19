@@ -134,6 +134,79 @@ static void test_commands(void)
     puts("ĐẠT: Ghép/tách dòng TCP, phản hồi gửi thiếu byte, lệnh sai và quản lý phiên.");
 }
 
+static void expect_reply(Client *client, Client *clients, const char *request, const char *expected)
+{
+    char line[BUFFER_SIZE];
+    snprintf(line, sizeof(line), "%s", request);
+    assert(strcmp(handle_command(client, clients, line), expected) == 0);
+}
+
+static void expect_lobby_event(Client *client, const char *expected)
+{
+    prepare_lobby_event(client);
+    assert(client->response != NULL && strcmp(client->response, expected) == 0);
+    client->response = NULL;
+}
+
+static void test_lobby(void)
+{
+    static Client clients[MAX_CLIENTS];
+    Client *an = &clients[0];
+    Client *binh = &clients[1];
+    Client *chi = &clients[2];
+
+    expect_reply(an, clients, "JOIN_GAME", "401 NOT_LOGGED_IN\n");
+    an->account_id = 1;
+    binh->account_id = 2;
+    chi->account_id = 3;
+
+    expect_reply(an, clients, "JOIN_GAME", "200 OK\n");
+    expect_reply(an, clients, "JOIN_GAME", "200 OK\n");
+    expect_lobby_event(an, "LOBBY 1 HOST\n");
+    expect_reply(an, clients, "START_GAME", "409 NOT_ENOUGH_PLAYERS\n");
+    expect_reply(binh, clients, "JOIN_GAME", "200 OK\n");
+
+    an->response = "200 OK\n";
+    prepare_lobby_event(an);
+    assert(strcmp(an->response, "200 OK\n") == 0 && an->lobby_update_pending);
+    an->response = NULL;
+    expect_lobby_event(an, "LOBBY 2 HOST\n");
+    expect_lobby_event(binh, "LOBBY 2 PLAYER\n");
+    expect_reply(binh, clients, "START_GAME", "403 HOST_ONLY\n");
+
+    an->fd = open("/dev/null", O_RDONLY);
+    assert(an->fd >= 0);
+    close_client(an);
+    expect_lobby_event(binh, "LOBBY 1 HOST\n");
+    expect_reply(chi, clients, "JOIN_GAME", "200 OK\n");
+    expect_reply(chi, clients, "LEAVE_GAME", "200 OK\n");
+    expect_lobby_event(binh, "LOBBY 1 HOST\n");
+    expect_reply(chi, clients, "JOIN_GAME", "200 OK\n");
+    expect_reply(binh, clients, "START_GAME", "200 OK\n");
+    expect_lobby_event(binh, "GAME_STARTED\n");
+    expect_lobby_event(chi, "GAME_STARTED\n");
+    expect_reply(binh, clients, "START_GAME", "409 GAME_IN_PROGRESS\n");
+    expect_reply(binh, clients, "LOGOUT", "200 OK\n");
+    expect_reply(chi, clients, "LOGOUT", "200 OK\n");
+    assert(lobby.player_count == 0 && !lobby.started);
+
+    for (int i = 0; i < MAX_CLIENTS; i++)
+    {
+        clients[i].account_id = (unsigned int)i + 1;
+        expect_reply(&clients[i], clients, "JOIN_GAME", "200 OK\n");
+    }
+    Client extra = {.account_id = MAX_CLIENTS + 1};
+    expect_reply(&extra, clients, "JOIN_GAME", "409 LOBBY_FULL\n");
+    expect_lobby_event(an, "LOBBY 100 HOST\n");
+    for (int i = 0; i < MAX_CLIENTS; i++)
+    {
+        expect_reply(&clients[i], clients, "LEAVE_GAME", "200 OK\n");
+    }
+    assert(lobby.player_count == 0);
+
+    puts("ĐẠT: Phòng chờ, chuyển chủ phòng, điều kiện bắt đầu và thông báo cho người chơi.");
+}
+
 int main()
 {
     char directory[] = "/tmp/dttt-test-server-XXXXXX";
@@ -144,6 +217,7 @@ int main()
     assert(accounts_init() == 0);
 
     test_commands();
+    test_lobby();
 
     assert(unlink(ACCOUNT_FILE) == 0);
     assert(rmdir("data") == 0);

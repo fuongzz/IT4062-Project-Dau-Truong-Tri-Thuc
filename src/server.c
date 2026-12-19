@@ -22,7 +22,113 @@ typedef struct
     int discard_until_newline;
     const char *response;
     size_t response_bytes_sent;
+    int lobby_update_pending;
+    char lobby_event[32];
 } Client;
+
+typedef struct
+{
+    Client *players[MAX_CLIENTS];
+    int player_count;
+    int started;
+} Lobby;
+
+static Lobby lobby;
+
+static int find_player(const Client *client)
+{
+    for (int i = 0; i < lobby.player_count; i++)
+    {
+        if (lobby.players[i] == client)
+            return i;
+    }
+    return -1;
+}
+
+static void notify_lobby(void)
+{
+    for (int i = 0; i < lobby.player_count; i++)
+    {
+        lobby.players[i]->lobby_update_pending = 1;
+    }
+}
+
+static void leave_lobby(Client *client)
+{
+    int index = find_player(client);
+    if (index == -1)
+        return;
+
+    // Giữ thứ tự vào phòng. Người đầu tiên còn lại là chủ phòng.
+    lobby.player_count--;
+    for (int i = index; i < lobby.player_count; i++)
+    {
+        lobby.players[i] = lobby.players[i + 1];
+    }
+    lobby.players[lobby.player_count] = NULL;
+    client->lobby_update_pending = 0;
+
+    if (lobby.player_count == 0)
+        lobby.started = 0;
+    else if (!lobby.started)
+        notify_lobby();
+}
+
+static const char *handle_lobby_command(Client *client, const char *command)
+{
+    if (client->account_id == 0)
+        return "401 NOT_LOGGED_IN\n";
+    if (lobby.started)
+        return "409 GAME_IN_PROGRESS\n";
+
+    int index = find_player(client);
+    if (strcmp(command, "JOIN_GAME") == 0)
+    {
+        if (index >= 0)
+        {
+            client->lobby_update_pending = 1;
+            return "200 OK\n";
+        }
+        if (lobby.player_count == MAX_CLIENTS)
+            return "409 LOBBY_FULL\n";
+        lobby.players[lobby.player_count++] = client;
+        notify_lobby();
+        return "200 OK\n";
+    }
+
+    if (index == -1)
+        return "409 NOT_IN_LOBBY\n";
+    if (strcmp(command, "LEAVE_GAME") == 0)
+    {
+        leave_lobby(client);
+        return "200 OK\n";
+    }
+
+    if (index != 0)
+        return "403 HOST_ONLY\n";
+    if (lobby.player_count < 2)
+        return "409 NOT_ENOUGH_PLAYERS\n";
+
+    lobby.started = 1;
+    notify_lobby();
+    return "200 OK\n";
+}
+
+static void prepare_lobby_event(Client *client)
+{
+    if (client->response != NULL || !client->lobby_update_pending)
+        return;
+
+    if (lobby.started)
+        client->response = "GAME_STARTED\n";
+    else
+    {
+        snprintf(client->lobby_event, sizeof(client->lobby_event), "LOBBY %d %s\n",
+                 lobby.player_count, lobby.players[0] == client ? "HOST" : "PLAYER");
+        client->response = client->lobby_event;
+    }
+    client->lobby_update_pending = 0;
+}
 
 static const char *handle_command(Client *client, const Client *clients, char *line)
 {
@@ -36,9 +142,15 @@ static const char *handle_command(Client *client, const Client *clients, char *l
     {
         if (client->account_id == 0)
             return "401 NOT_LOGGED_IN\n";
+        leave_lobby(client);
         client->account_id = 0;
         return "200 OK\n";
     }
+
+    if (username == NULL &&
+        (strcmp(command, "JOIN_GAME") == 0 || strcmp(command, "LEAVE_GAME") == 0 ||
+         strcmp(command, "START_GAME") == 0))
+        return handle_lobby_command(client, command);
 
     char *password = strtok_r(NULL, " \t\r", &saveptr);
     if (username == NULL || password == NULL || strtok_r(NULL, " \t\r", &saveptr) != NULL)
@@ -155,13 +267,15 @@ static int write_client(Client *client, const Client *clients)
     client->response = NULL;
     client->response_bytes_sent = 0;
     // Dòng tiếp theo có thể đã nằm sẵn trong bộ đệm.
-    process_next_line(client, clients);
+    if (!client->lobby_update_pending)
+        process_next_line(client, clients);
     return 1;
 }
 
 static void close_client(Client *client)
 {
     printf("Client %d disconnected.\n", client->fd);
+    leave_lobby(client);
     close(client->fd);
     sodium_memzero(client, sizeof(*client));
     client->fd = -1;
@@ -269,6 +383,7 @@ int main()
             if (client->fd == -1)
                 continue;
 
+            prepare_lobby_event(client);
             // Gửi hết phản hồi trước khi xử lý lệnh tiếp theo.
             if (client->response != NULL)
                 FD_SET(client->fd, &write_fds);

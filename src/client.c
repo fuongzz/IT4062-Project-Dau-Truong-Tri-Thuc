@@ -4,6 +4,7 @@
 #include <unistd.h>
 #include <errno.h>
 #include <arpa/inet.h>
+#include <sys/select.h>
 #include <sys/socket.h>
 
 #define BUFFER_SIZE 1024
@@ -52,27 +53,37 @@ static int send_all(int client_socket, const char *command)
     return 1;
 }
 
-static int read_line(int client_socket, char *buffer)
+// Trả 1 khi đủ dòng, 0 khi cần đọc tiếp và -1 khi kết nối kết thúc.
+static int read_socket_line(int client_socket, char *buffer, size_t *length, int flags)
 {
-    for (size_t i = 0; i < BUFFER_SIZE; i++)
+    while (*length < BUFFER_SIZE)
     {
         char c;
         ssize_t bytes_received;
         do
         {
-            bytes_received = recv(client_socket, &c, 1, 0);
+            bytes_received = recv(client_socket, &c, 1, flags);
         } while (bytes_received < 0 && errno == EINTR);
 
-        if (bytes_received <= 0 || c == '\0')
+        if (bytes_received < 0 && (errno == EAGAIN || errno == EWOULDBLOCK))
             return 0;
+        if (bytes_received <= 0 || c == '\0')
+            return -1;
         if (c == '\n')
         {
-            buffer[i] = '\0';
+            buffer[*length] = '\0';
+            *length = 0;
             return 1;
         }
-        buffer[i] = c;
+        buffer[(*length)++] = c;
     }
-    return 0;
+    return -1;
+}
+
+static int read_line(int client_socket, char *buffer)
+{
+    size_t length = 0;
+    return read_socket_line(client_socket, buffer, &length, 0) == 1;
 }
 
 static int valid_field(const char *text)
@@ -94,6 +105,14 @@ static void show_error(const char *response)
         puts("Tài khoản đã có phiên đăng nhập.");
     else if (strcmp(response, "500 SERVER_ERROR") == 0)
         puts("Không xử lý được dữ liệu tài khoản.");
+    else if (strcmp(response, "409 NOT_ENOUGH_PLAYERS") == 0)
+        puts("Cần ít nhất 2 người để bắt đầu.");
+    else if (strcmp(response, "403 HOST_ONLY") == 0)
+        puts("Chỉ chủ phòng mới có thể bắt đầu.");
+    else if (strcmp(response, "409 LOBBY_FULL") == 0)
+        puts("Phòng chờ đã đầy.");
+    else if (strcmp(response, "409 GAME_IN_PROGRESS") == 0)
+        puts("Cuộc thi đang diễn ra.");
     else
         printf("Máy chủ trả lời: %s\n", response);
 }
@@ -150,6 +169,122 @@ done:
     return result;
 }
 
+static void show_lobby(int player_count, int is_host)
+{
+    printf("\nPhòng chờ\nSố người: %d/100\n\n", player_count);
+    if (is_host)
+        fputs("1. Bắt đầu cuộc thi\n2. Rời phòng\n", stdout);
+    else
+        puts("1. Rời phòng");
+    fputs("Lựa chọn: ", stdout);
+    fflush(stdout);
+}
+
+static int run_lobby(int client_socket)
+{
+    enum { NONE, LEAVING, STARTING } pending = NONE;
+    int player_count = 0;
+    int is_host = 0;
+    int started = 0;
+    char response[BUFFER_SIZE];
+    size_t response_len = 0;
+    char input[BUFFER_SIZE];
+    size_t input_len = 0;
+    int input_too_long = 0;
+
+    if (client_socket >= FD_SETSIZE)
+        return -1;
+
+    while (1)
+    {
+        fd_set read_fds;
+        FD_ZERO(&read_fds);
+        FD_SET(client_socket, &read_fds);
+        if (player_count != 0 && (pending == NONE || started))
+            FD_SET(STDIN_FILENO, &read_fds);
+
+        if (select(client_socket + 1, &read_fds, NULL, NULL, NULL) == -1)
+        {
+            if (errno == EINTR)
+                continue;
+            return -1;
+        }
+
+        if (FD_ISSET(client_socket, &read_fds))
+        {
+            int result = read_socket_line(client_socket, response, &response_len, MSG_DONTWAIT);
+            if (result < 0)
+                return -1;
+            if (result == 1)
+            {
+                char role[8];
+                int count;
+                if (sscanf(response, "LOBBY %d %7s", &count, role) == 2)
+                {
+                    player_count = count;
+                    is_host = strcmp(role, "HOST") == 0;
+                    if (pending == NONE)
+                        show_lobby(player_count, is_host);
+                }
+                else if (strcmp(response, "GAME_STARTED") == 0)
+                {
+                    puts("\nCuộc thi đã bắt đầu");
+                    fflush(stdout);
+                    started = 1;
+                    pending = NONE;
+                }
+                else if (strcmp(response, "200 OK") == 0)
+                {
+                    if (pending == LEAVING)
+                        return 1;
+                }
+                else
+                {
+                    show_error(response);
+                    pending = NONE;
+                    if (!started)
+                        show_lobby(player_count, is_host);
+                }
+                continue;
+            }
+        }
+
+        if (!FD_ISSET(STDIN_FILENO, &read_fds))
+            continue;
+
+        int c = getchar();
+        if (c == EOF)
+            return 0;
+        if (started)
+            continue;
+        if (c != '\n')
+        {
+            if (input_len < sizeof(input) - 1)
+                input[input_len++] = (char)c;
+            else
+                input_too_long = 1;
+            continue;
+        }
+
+        input[input_len] = '\0';
+        if (!input_too_long && is_host && strcmp(input, "1") == 0)
+            pending = STARTING;
+        else if (!input_too_long && strcmp(input, is_host ? "2" : "1") == 0)
+            pending = LEAVING;
+        else
+        {
+            puts("Lựa chọn không hợp lệ.");
+            show_lobby(player_count, is_host);
+        }
+
+        input_len = 0;
+        input_too_long = 0;
+        if (pending != NONE &&
+            !send_all(client_socket, pending == STARTING ? "START_GAME\n" : "LEAVE_GAME\n"))
+            return -1;
+    }
+}
+
 static int run_client(int client_socket)
 {
     int logged_in = 0;
@@ -159,22 +294,21 @@ static int run_client(int client_socket)
 
     while (1)
     {
-        const char *menu = logged_in ? "\n1. Đăng xuất\nLựa chọn: "
+        const char *menu = logged_in ? "\n1. Vào phòng chờ\n2. Đăng xuất\nLựa chọn: "
                                      : "\nĐẤU TRƯỜNG TRI THỨC\n1. Đăng ký\n2. Đăng nhập\nLựa chọn: ";
         if (!read_input(menu, choice))
             return EXIT_SUCCESS;
 
         int option_one = strcmp(choice, "1") == 0;
-        if (!option_one && (logged_in || strcmp(choice, "2") != 0))
+        if (!option_one && strcmp(choice, "2") != 0)
         {
-            puts(logged_in ? "Lựa chọn không hợp lệ. Vui lòng nhập 1." :
-                             "Lựa chọn không hợp lệ. Vui lòng nhập 1 hoặc 2.");
+            puts("Lựa chọn không hợp lệ. Vui lòng nhập 1 hoặc 2.");
             continue;
         }
 
         int result;
         if (logged_in)
-            result = send_all(client_socket, "LOGOUT\n") ? 1 : -1;
+            result = send_all(client_socket, option_one ? "JOIN_GAME\n" : "LOGOUT\n") ? 1 : -1;
         else
             result = send_credentials(client_socket, option_one, username);
 
@@ -190,6 +324,14 @@ static int run_client(int client_socket)
         if (strcmp(response, "200 OK") != 0)
         {
             show_error(response);
+        }
+        else if (logged_in && option_one)
+        {
+            result = run_lobby(client_socket);
+            if (result == 0)
+                return EXIT_SUCCESS;
+            if (result < 0)
+                break;
         }
         else if (logged_in)
         {
@@ -232,6 +374,8 @@ int main()
         return EXIT_FAILURE;
     }
 
+    // select() theo dõi stdin nên stdio không được đọc trước các dòng kế tiếp.
+    setvbuf(stdin, NULL, _IONBF, 0);
     int result = run_client(client_socket);
     close(client_socket);
     return result;
