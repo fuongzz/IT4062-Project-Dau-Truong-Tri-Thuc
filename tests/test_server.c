@@ -280,6 +280,13 @@ static void expect_answer(Client *client, Client *clients, unsigned int round, c
     expect_reply(client, clients, request, expected);
 }
 
+static void expect_skip(Client *client, Client *clients, unsigned int round, const char *expected)
+{
+    char request[64];
+    snprintf(request, sizeof(request), "SKIP %u %u", lobby.game_id, round);
+    expect_reply(client, clients, request, expected);
+}
+
 static void test_selection(void)
 {
     static Client clients[MAX_CLIENTS];
@@ -589,6 +596,112 @@ static void test_failed_main_single_survivor(void)
     puts("ĐẠT: Người phụ đúng duy nhất nhận toàn bộ quỹ và thắng khi người chính hết giờ hoặc mất kết nối.");
 }
 
+static void test_skip_with_correct_players(void)
+{
+    static Client clients[MAX_CLIENTS];
+    Client *an = &clients[0];
+    Client *binh = &clients[1];
+    Client *chi = &clients[2];
+    Client *dung = &clients[3];
+    write_question_file("11\tCâu 1\tSai\tĐúng\tSai nữa\tSai tiếp\tB\n"
+                        "12\tCâu 2\tSai\tĐúng\tSai nữa\tSai tiếp\tB\n");
+    for (int i = 0; i < 4; i++)
+    {
+        clients[i].account_id = (unsigned int)i + 1;
+        expect_reply(&clients[i], clients, "JOIN_GAME", "200 OK\n");
+    }
+
+    expect_reply(an, clients, "START_GAME", "200 OK\n");
+    expect_skip(an, clients, 1, "403 MAIN_ONLY\n");
+    an->score_cents = 1001;
+    expect_answer(an, clients, 1, 'B', "200 OK\n");
+    expect_skip(binh, clients, 2, "403 MAIN_ONLY\n");
+    expect_skip(an, clients, 1, "409 STALE_ROUND\n");
+    expect_skip(an, clients, 2, "200 OK\n");
+    expect_skip(an, clients, 2, "409 ALREADY_ANSWERED\n");
+    expect_answer(an, clients, 2, 'B', "409 ALREADY_ANSWERED\n");
+    assert(an->skips_left == 1 && binh->skips_left == 2);
+
+    expect_answer(chi, clients, 2, 'B', "200 OK\n");
+    expect_answer(binh, clients, 2, 'B', "200 OK\n");
+    expect_answer(dung, clients, 2, 'A', "200 OK\n");
+    fake_now = lobby.secondary_deadline - 1;
+    finish_round_if_ready(fake_now);
+    assert(lobby.round_id == 2 && an->score_cents == 1001 && !dung->eliminated);
+    fake_now++;
+    finish_round_if_ready(fake_now);
+    assert(lobby.round_id == 3 && lobby.main_player == an);
+    assert(an->score_cents == 500 && an->skips_left == 1);
+    assert(chi->score_cents == 1751 && binh->score_cents == 1750 && dung->eliminated);
+    expect_lobby_event(dung, "GAME_STARTED\nROUND_RESULT B WRONG 0 -1000\n");
+
+    expect_answer(an, clients, 3, 'B', "200 OK\n");
+    expect_skip(an, clients, 3, "409 ALREADY_ANSWERED\n");
+    expect_answer(binh, clients, 3, 'B', "200 OK\n");
+    expect_answer(chi, clients, 3, 'B', "200 OK\n");
+    assert(lobby.round_id == 4 && an->skips_left == 1);
+
+    expect_answer(binh, clients, 4, 'B', "200 OK\n");
+    expect_answer(chi, clients, 4, 'B', "200 OK\n");
+    fake_now = lobby.secondary_deadline + 1;
+    expect_skip(an, clients, 4, "200 OK\n");
+    assert(lobby.round_id == 5 && an->score_cents == 250 && an->skips_left == 0);
+    expect_skip(an, clients, 5, "409 NO_SKIPS_LEFT\n");
+    expect_answer(chi, clients, 5, 'B', "200 OK\n");
+    expect_answer(binh, clients, 5, 'B', "200 OK\n");
+    expect_answer(an, clients, 5, 'A', "200 OK\n");
+    assert(lobby.main_player == chi && chi->skips_left == 2 && an->skips_left == 0);
+
+    for (int i = 0; i < 4; i++)
+    {
+        expect_reply(&clients[i], clients, "LOGOUT", "200 OK\n");
+    }
+    an->account_id = 1;
+    binh->account_id = 2;
+    expect_reply(an, clients, "JOIN_GAME", "200 OK\n");
+    expect_reply(binh, clients, "JOIN_GAME", "200 OK\n");
+    expect_reply(an, clients, "START_GAME", "200 OK\n");
+    assert(an->skips_left == 2);
+    expect_answer(an, clients, 1, 'B', "200 OK\n");
+    fake_now = lobby.deadline;
+    expect_skip(an, clients, 2, "409 ROUND_CLOSED\n");
+    assert(an->skips_left == 2);
+    expect_reply(an, clients, "LOGOUT", "200 OK\n");
+    expect_reply(binh, clients, "LOGOUT", "200 OK\n");
+    assert(unlink(QUESTION_FILE) == 0);
+    puts("ĐẠT: Bỏ qua đúng vai trò và thời hạn, giữ lượt đã dùng, làm tròn điểm và chia phần dư.");
+}
+
+static void test_skip_without_correct_players(void)
+{
+    static Client clients[MAX_CLIENTS];
+    Client *main_player = &clients[0];
+    Client *secondary = &clients[1];
+    main_player->account_id = 1;
+    secondary->account_id = 2;
+    strcpy(main_player->username, "An123");
+    write_question_file("11\tCâu 1\tSai\tĐúng\tSai nữa\tSai tiếp\tB\n");
+
+    expect_reply(main_player, clients, "JOIN_GAME", "200 OK\n");
+    expect_reply(secondary, clients, "JOIN_GAME", "200 OK\n");
+    expect_reply(main_player, clients, "START_GAME", "200 OK\n");
+    expect_answer(main_player, clients, 1, 'B', "200 OK\n");
+    expect_skip(main_player, clients, 2, "200 OK\n");
+    expect_answer(secondary, clients, 2, 'A', "200 OK\n");
+    assert(lobby.phase == PLAYING);
+    fake_now = lobby.secondary_deadline;
+    finish_round_if_ready(fake_now);
+    assert(lobby.phase == GAME_FINISHED && main_player->skips_left == 1 && secondary->eliminated);
+    expect_lobby_event(main_player, "GAME_STARTED\nROUND_RESULT B SKIPPED 1000 0\n"
+                                    "GAME_WON An123 1000\n");
+    expect_lobby_event(secondary, "GAME_STARTED\nROUND_RESULT B WRONG 0 -1000\n"
+                                   "GAME_WON An123 1000\n");
+    expect_reply(main_player, clients, "LOGOUT", "200 OK\n");
+    expect_reply(secondary, clients, "LOGOUT", "200 OK\n");
+    assert(unlink(QUESTION_FILE) == 0);
+    puts("ĐẠT: Không có người phụ đúng sau khi bỏ qua, người chính giữ nguyên điểm và thắng.");
+}
+
 int main()
 {
     char directory[] = "/tmp/dttt-test-server-XXXXXX";
@@ -606,6 +719,8 @@ int main()
     test_official_deadlines();
     test_failed_main_redistribution();
     test_failed_main_single_survivor();
+    test_skip_with_correct_players();
+    test_skip_without_correct_players();
 
     assert(unlink(ACCOUNT_FILE) == 0);
     assert(rmdir("data") == 0);

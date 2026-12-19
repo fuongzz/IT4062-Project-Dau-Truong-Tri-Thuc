@@ -68,6 +68,7 @@ typedef struct
     unsigned int answer_order;
     int departed_secondary_points;
     int main_round_points;
+    int main_skipped;
     int winner_score_cents;
     QuestionBank questions;
     const Question *question;
@@ -136,6 +137,7 @@ static void start_official_round(Client *main_player, int64_t now)
     lobby.deadline = now + MAIN_SECONDS * NS_PER_SECOND;
     lobby.departed_secondary_points = 0;
     lobby.main_round_points = main_player->score_cents;
+    lobby.main_skipped = 0;
     open_question();
 }
 
@@ -182,36 +184,12 @@ static void finish_game(const Client *winner)
     notify_lobby();
 }
 
-static void resolve_correct_main(int64_t now)
+typedef struct
 {
-    char correct_answer = lobby.question->answer;
-    int gain = lobby.departed_secondary_points;
-    int secondary_remaining = 0;
-    for (int i = 0; i < lobby.player_count; i++)
-    {
-        Client *player = lobby.players[i];
-        if (player == lobby.main_player)
-            continue;
-        if (player->eliminated)
-        {
-            queue_round_result(player, correct_answer, "SPECTATOR", 0);
-        }
-        else if (player->answer == correct_answer)
-        {
-            secondary_remaining++;
-            queue_round_result(player, correct_answer, "CORRECT", 0);
-        }
-        else
-            gain += eliminate_player(player, correct_answer);
-    }
-
-    lobby.main_player->score_cents += gain;
-    queue_round_result(lobby.main_player, correct_answer, "MAIN", gain);
-    if (secondary_remaining > 0)
-        start_official_round(lobby.main_player, now);
-    else
-        finish_game(lobby.main_player);
-}
+    Client *correct_players[MAX_CLIENTS];
+    int correct_count;
+    int wrong_points;
+} SecondaryResults;
 
 static int compare_answer_order(const void *left, const void *right)
 {
@@ -220,56 +198,105 @@ static int compare_answer_order(const void *left, const void *right)
     return (first->answer_order > second->answer_order) - (first->answer_order < second->answer_order);
 }
 
-static void resolve_failed_main(int64_t now)
+static SecondaryResults classify_secondary_players(char correct_answer)
 {
-    char correct_answer = lobby.question->answer;
-    Client *correct_players[MAX_CLIENTS];
-    int correct_count = 0;
-
+    SecondaryResults result = {.wrong_points = lobby.departed_secondary_points};
     for (int i = 0; i < lobby.player_count; i++)
     {
         Client *player = lobby.players[i];
+        if (player == lobby.main_player)
+            continue;
         if (player->eliminated)
             queue_round_result(player, correct_answer, "SPECTATOR", 0);
-        else if (player != lobby.main_player && player->answer == correct_answer)
-            correct_players[correct_count++] = player;
+        else if (player->answer == correct_answer)
+            result.correct_players[result.correct_count++] = player;
         else
-            eliminate_player(player, correct_answer);
+            result.wrong_points += eliminate_player(player, correct_answer);
     }
+    return result;
+}
 
-    if (correct_count == 0)
-    {
-        finish_game(NULL);
+static void award_secondary_points(SecondaryResults *result, char correct_answer, int pool)
+{
+    if (result->correct_count == 0)
         return;
-    }
 
-    qsort(correct_players, (size_t)correct_count, sizeof(correct_players[0]), compare_answer_order);
-    int share = lobby.main_round_points / correct_count;
-    int remainder = lobby.main_round_points % correct_count;
-    for (int i = 0; i < correct_count; i++)
+    qsort(result->correct_players, (size_t)result->correct_count,
+          sizeof(result->correct_players[0]), compare_answer_order);
+    int share = pool / result->correct_count;
+    int remainder = pool % result->correct_count;
+    for (int i = 0; i < result->correct_count; i++)
     {
-        Client *player = correct_players[i];
+        Client *player = result->correct_players[i];
         int gain = share + (i < remainder);
         player->score_cents += gain;
         queue_round_result(player, correct_answer, "CORRECT", gain);
     }
 
-    if (correct_count == 1)
-        finish_game(correct_players[0]);
+}
+
+static void resolve_correct_main(int64_t now)
+{
+    char correct_answer = lobby.question->answer;
+    SecondaryResults result = classify_secondary_players(correct_answer);
+
+    lobby.main_player->score_cents += result.wrong_points;
+    queue_round_result(lobby.main_player, correct_answer, "MAIN", result.wrong_points);
+    award_secondary_points(&result, correct_answer, 0);
+    if (result.correct_count > 0)
+        start_official_round(lobby.main_player, now);
     else
-        start_official_round(correct_players[0], now);
+        finish_game(lobby.main_player);
+}
+
+static void resolve_failed_main(int64_t now)
+{
+    char correct_answer = lobby.question->answer;
+    SecondaryResults result = classify_secondary_players(correct_answer);
+    if (lobby.main_player != NULL)
+        eliminate_player(lobby.main_player, correct_answer);
+
+    award_secondary_points(&result, correct_answer, lobby.main_round_points);
+    if (result.correct_count == 0)
+        finish_game(NULL);
+    else if (result.correct_count == 1)
+        finish_game(result.correct_players[0]);
+    else
+        start_official_round(result.correct_players[0], now);
+}
+
+static void resolve_skipped_round(int64_t now)
+{
+    char correct_answer = lobby.question->answer;
+    SecondaryResults result = classify_secondary_players(correct_answer);
+    if (result.correct_count == 0)
+    {
+        queue_round_result(lobby.main_player, correct_answer, "SKIPPED", 0);
+        finish_game(lobby.main_player);
+        return;
+    }
+
+    int retained = lobby.main_round_points / 2;
+    int transferred = lobby.main_round_points - retained;
+    lobby.main_player->score_cents = retained;
+    queue_round_result(lobby.main_player, correct_answer, "SKIPPED", -transferred);
+    award_secondary_points(&result, correct_answer, transferred + result.wrong_points);
+    start_official_round(lobby.main_player, now);
 }
 
 static void finish_round_if_ready(int64_t now)
 {
     if (lobby.phase != PLAYING)
         return;
-    if (now < lobby.secondary_deadline && !all_players_answered())
+    int skipped = lobby.main_player != NULL && lobby.main_skipped;
+    if (now < lobby.secondary_deadline && (skipped || !all_players_answered()))
         return;
-    if (lobby.main_player != NULL && lobby.main_player->answer == '\0' && now < lobby.deadline)
+    if (lobby.main_player != NULL && !skipped && lobby.main_player->answer == '\0' && now < lobby.deadline)
         return;
 
-    if (lobby.main_player != NULL && lobby.main_player->answer == lobby.question->answer)
+    if (skipped)
+        resolve_skipped_round(now);
+    else if (lobby.main_player != NULL && lobby.main_player->answer == lobby.question->answer)
         resolve_correct_main(now);
     else
         resolve_failed_main(now);
@@ -385,7 +412,7 @@ static const char *handle_lobby_command(Client *client, const char *command)
     return "200 OK\n";
 }
 
-static const char *handle_answer(Client *client, const char *game, const char *round, const char *answer)
+static const char *validate_round_action(const Client *client, const char *game, const char *round)
 {
     if (client->account_id == 0)
         return "401 NOT_LOGGED_IN\n";
@@ -396,12 +423,28 @@ static const char *handle_answer(Client *client, const char *game, const char *r
 
     unsigned int game_id = parse_positive_id(game);
     unsigned int round_id = parse_positive_id(round);
-    if (game_id == 0 || round_id == 0 || strlen(answer) != 1 || strchr("ABCD", answer[0]) == NULL)
+    if (game_id == 0 || round_id == 0)
         return "400 BAD_REQUEST\n";
     if (game_id != lobby.game_id || round_id != lobby.round_id)
         return "409 STALE_ROUND\n";
     if (lobby.phase != SELECTING && lobby.phase != PLAYING)
         return "409 ROUND_CLOSED\n";
+
+    return NULL;
+}
+
+static int player_has_acted(const Client *client)
+{
+    return client->answer != '\0' || (client == lobby.main_player && lobby.main_skipped);
+}
+
+static const char *handle_answer(Client *client, const char *game, const char *round, const char *answer)
+{
+    const char *error = validate_round_action(client, game, round);
+    if (error != NULL)
+        return error;
+    if (strlen(answer) != 1 || strchr("ABCD", answer[0]) == NULL)
+        return "400 BAD_REQUEST\n";
 
     int64_t now = monotonic_time();
     int64_t answer_deadline = lobby.deadline;
@@ -409,7 +452,7 @@ static const char *handle_answer(Client *client, const char *game, const char *r
         answer_deadline = lobby.secondary_deadline;
     if (now >= answer_deadline)
         return "409 ROUND_CLOSED\n";
-    if (client->answer != '\0')
+    if (player_has_acted(client))
         return "409 ALREADY_ANSWERED\n";
 
     client->answer = answer[0];
@@ -421,6 +464,28 @@ static const char *handle_answer(Client *client, const char *game, const char *r
         start_official_round(client, now);
     else
         retry_selection_if_needed(now);
+    return "200 OK\n";
+}
+
+static const char *handle_skip(Client *client, const char *game, const char *round)
+{
+    const char *error = validate_round_action(client, game, round);
+    if (error != NULL)
+        return error;
+    if (lobby.phase != PLAYING || client != lobby.main_player)
+        return "403 MAIN_ONLY\n";
+
+    int64_t now = monotonic_time();
+    if (now >= lobby.deadline)
+        return "409 ROUND_CLOSED\n";
+    if (player_has_acted(client))
+        return "409 ALREADY_ANSWERED\n";
+    if (client->skips_left == 0)
+        return "409 NO_SKIPS_LEFT\n";
+
+    client->skips_left--;
+    lobby.main_skipped = 1;
+    finish_round_if_ready(now);
     return "200 OK\n";
 }
 
@@ -492,6 +557,13 @@ static const char *handle_command(Client *client, const Client *clients, char *l
             strtok_r(NULL, " \t\r", &saveptr) != NULL)
             return "400 BAD_REQUEST\n";
         return handle_answer(client, argument, round, answer);
+    }
+    if (strcmp(command, "SKIP") == 0)
+    {
+        char *round = strtok_r(NULL, " \t\r", &saveptr);
+        if (argument == NULL || round == NULL || strtok_r(NULL, " \t\r", &saveptr) != NULL)
+            return "400 BAD_REQUEST\n";
+        return handle_skip(client, argument, round);
     }
     const char *username = argument;
     if (strcmp(command, "LOGOUT") == 0 && username == NULL)
