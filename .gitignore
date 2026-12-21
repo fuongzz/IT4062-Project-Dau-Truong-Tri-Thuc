@@ -8,5 +8,6 @@
 /tests/test_client
 /tests/test_server
 /tests/test_load
+/build/
 *.dSYM/
 .DS_Store

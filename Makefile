@@ -45,8 +45,27 @@ test-load: $(LOAD)
 	./$(LOAD) slow
 	./$(LOAD) partial
 
+COV_DIR = build/coverage
+COV_MIN = 90
+GCOV   ?= gcov
+
+coverage:
+	rm -rf $(COV_DIR)
+	mkdir -p $(COV_DIR)
+	@for t in client accounts server; do \
+		$(CC) $(CFLAGS) -O0 --coverage -o $(COV_DIR)/test_$$t tests/test_$$t.c $(LDFLAGS) -lsodium || exit 1; \
+		./$(COV_DIR)/test_$$t > /dev/null || { echo "test_$$t KHONG DAT"; exit 1; }; \
+		mkdir -p $(COV_DIR)/gcov_$$t; \
+		$(GCOV) -p -o $(COV_DIR) $(COV_DIR)/test_$$t-test_$$t.gcda > /dev/null || exit 1; \
+		mv ./*.gcov $(COV_DIR)/gcov_$$t/ || exit 1; \
+	done
+	@awk -F: -f tests/coverage.awk $(COV_DIR)/gcov_*/*.gcov > $(COV_DIR)/report.txt; s=$$?; cat $(COV_DIR)/report.txt; exit $$s
+
+coverage-check: coverage
+	@awk -F: -v min=$(COV_MIN) -f tests/coverage.awk $(COV_DIR)/gcov_*/*.gcov > $(COV_DIR)/check.txt; s=$$?; tail -n 1 $(COV_DIR)/check.txt; exit $$s
+
 clean:
 	rm -f $(SERVER) $(CLIENT) $(TESTS) $(LOAD)
 	rm -rf src/*.dSYM tests/*.dSYM
 
-.PHONY: all test test-load clean
+.PHONY: all test test-load coverage coverage-check clean

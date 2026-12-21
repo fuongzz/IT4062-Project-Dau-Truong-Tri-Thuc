@@ -146,7 +146,9 @@ Trong công thức trên, `floor(x)` là lấy số nguyên xuống; vì điểm
 - Client và server trao đổi lệnh văn bản theo dòng qua TCP. Server dùng `select()` với socket nonblocking và quản lý tối đa 100 kết nối đồng thời.
 - Đã triển khai đăng ký, đăng nhập và đăng xuất trên terminal. Tài khoản được lưu qua các lần khởi động. Phiên đăng nhập gắn với kết nối và được giải phóng khi đăng xuất hoặc ngắt kết nối.
 - Đã triển khai một phòng chờ chung. Client nhận cập nhật số người và quyền chủ phòng. Chủ phòng có thể bắt đầu khi có ít nhất hai người và ngân hàng câu hỏi hợp lệ. Vòng chọn phát cùng câu mở màn cho mọi người, nhận đáp án và công bố người chính, người phụ. Các lượt chính thức dùng hạn 30/60 giây. Khi người chính trả lời đúng, server cộng điểm, loại người phụ sai hoặc hết giờ và phát câu tiếp theo hoặc công bố người thắng. Khi người chính trả lời sai, hết giờ hoặc mất kết nối, server chia quỹ điểm của người chính cho các phụ đúng, đổi vai hoặc kết thúc ván. Người chính có thể dùng quyền bỏ qua. Server áp dụng cách chia điểm và kết thúc ván theo mục 3.5.
-- `make test` chạy ba bộ kiểm thử client, tài khoản và server, gồm ghép/tách dòng TCP, gửi thiếu byte, từ chối phiên trùng, xử lý lượt chơi và ghi nhật ký. Lệnh này không đo coverage.
+- `make test` chạy ba bộ kiểm thử client, tài khoản và server, gồm ghép/tách dòng TCP, gửi thiếu byte, từ chối phiên trùng, xử lý lượt chơi và ghi nhật ký.
+- `make coverage` đo line coverage của mã trong `src/` qua cả ba bộ kiểm thử; `make coverage-check` báo lỗi nếu tỷ lệ không vượt 90%.
+- `make test-load` chạy kiểm thử chịu tải với 100 client giả lập: đủ các nhánh tính điểm, từ chối kết nối thứ 101, client đọc chậm và dòng lệnh gửi dở.
 
 ## 8. Chạy thử tài khoản và phòng chờ trên terminal
 
@@ -194,6 +196,43 @@ Thư mục `data/` được Git bỏ qua, nên tài khoản và nhật ký cục
 Server ghi nối tiếp vào `data/server.log`. Mỗi dòng có thời gian theo múi giờ máy chủ, mức log và sự kiện: kết nối, tài khoản, phòng chờ, ván chơi, đáp án, điểm, kết quả và các lỗi. Điểm trong log tính theo đơn vị `0,01`; mã kết nối chỉ duy nhất trong một lần chạy server. Log không ghi mật khẩu, hash hoặc nội dung lệnh thô.
 
 Xem log bằng `tail -f data/server.log`. Nếu không mở được file, server báo lỗi và không khởi động; nếu ghi hoặc đóng file lỗi, server báo trên stderr. Khi ghi lỗi, server tiếp tục phục vụ nhưng không ghi thêm log trong lần chạy đó: cần kiểm tra quyền truy cập, dung lượng đĩa rồi khởi động lại. File log không tự xoay vòng, người quản trị cần theo dõi dung lượng và bảo vệ quyền truy cập. Việc ghi và xả log đồng bộ có thể ảnh hưởng hiệu năng khi tải cao.
+
+### Đo coverage
+
+Tại thư mục gốc repo:
+
+```bash
+make coverage         # build bản đo, chạy 3 bộ kiểm thử, in tỷ lệ theo từng file trong src/
+make coverage-check   # như trên, báo lỗi nếu line coverage tổng không vượt 90%
+```
+
+Kết quả nằm trong `build/coverage/` (đã được Git bỏ qua). Mỗi lần chạy xóa số liệu cũ trước khi đo. Nếu một bộ kiểm thử lỗi, lệnh dừng và không tính coverage. Một dòng được tính là đã phủ nếu bất kỳ bộ kiểm thử nào chạy tới nó. Đúng 90% vẫn tính là không đạt. Đổi ngưỡng bằng `make coverage-check COV_MIN=<số>`. Nếu build bằng clang trên Linux, dùng `make coverage-check GCOV="llvm-cov gcov"`.
+
+### Kiểm thử chịu tải
+
+Chạy server ở một thư mục riêng để tài khoản và nhật ký kiểm thử không lẫn với dữ liệu demo:
+
+```bash
+mkdir -p ../load-run && cp questions.txt ../load-run/
+cd ../load-run && ../IT4062-Project-Dau-Truong-Tri-Thuc/src/server
+```
+
+Mở terminal khác tại thư mục gốc repo, không để client nào khác kết nối tới server này, rồi chạy:
+
+```bash
+make test-load
+```
+
+Lệnh tạo các tài khoản `load_000`–`load_099` (chạy lại không tạo trùng), sau đó chạy lần lượt:
+
+| Phần | Kiểm tra |
+| --- | --- |
+| `round` | 100 người chơi qua 4 lượt: người chính đúng, người chính sai, bỏ qua, thắng; đối chiếu từng dòng `ROUND_RESULT` với công thức điểm |
+| `capacity 101` | Kết nối thứ 101 bị từ chối, các kết nối cũ vẫn được phục vụ, server nhận kết nối mới sau khi đóng hết |
+| `slow` | Client không đọc dữ liệu bị đóng khi đầy bộ đệm, client khác vẫn được phục vụ |
+| `partial` | Lệnh gửi làm hai lần vẫn được ghép đúng; dòng dài hơn 1023 byte làm kết nối bị đóng |
+
+Chỉ phần `round` trả mã lỗi khi không đạt. Các phần còn lại in kết quả để đọc. Từng chế độ có thể chạy riêng, ví dụ `./tests/test_load login 100` đo 100 lượt đăng nhập đồng thời.
 
 ### Thử phòng chờ
 
