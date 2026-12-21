@@ -85,6 +85,38 @@ static void test_register_and_login(void)
     puts("ĐẠT: Đăng ký, tên trùng, phân biệt hoa thường, ID, băm mật khẩu, đăng nhập và lưu tài khoản.");
 }
 
+static void test_invalid_account_storage(void)
+{
+    const char *invalid[] = {
+        "invalid\n",
+        "0\tUser123\t$argon2id$hash\n",
+        "2147483648\tUser123\t$argon2id$hash\n",
+        "1\tab\t$argon2id$hash\n",
+        "1\tUser123\tbad-hash\n",
+        "1\tUser123\t$argon2id$hash extra\n"
+    };
+    for (size_t i = 0; i < sizeof(invalid) / sizeof(invalid[0]); i++)
+    {
+        FILE *file = fopen(ACCOUNT_FILE, "w");
+        assert(file != NULL && fputs(invalid[i], file) >= 0);
+        assert(fclose(file) == 0);
+        assert(account_exists("User123") == -1);
+        assert(account_login("User123", "Abcd1234", NULL) == -1);
+        assert(account_register("User456", "Abcd1234") == -1);
+    }
+
+    FILE *file = fopen(ACCOUNT_FILE, "w");
+    assert(file != NULL);
+    assert(fputs("2147483647\tUser123\t$argon2id$hash\n", file) >= 0);
+    assert(fclose(file) == 0);
+    assert(account_register("User456", "Abcd1234") == -1);
+    assert(unlink(ACCOUNT_FILE) == 0);
+    assert(account_exists("User123") == -1);
+    assert(account_register("User456", "Abcd1234") == -1);
+    assert(accounts_init() == 0);
+    puts("ĐẠT: Phát hiện dữ liệu tài khoản sai định dạng, hết ID và thiếu file.");
+}
+
 int main()
 {
     char directory[] = "/tmp/dttt-test-accounts-XXXXXX";
@@ -97,6 +129,7 @@ int main()
     test_username();
     test_password();
     test_register_and_login();
+    test_invalid_account_storage();
 
     assert(unlink(ACCOUNT_FILE) == 0);
     assert(rmdir("data") == 0);

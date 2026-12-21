@@ -58,7 +58,7 @@ Hết thời gian mà chưa trả lời được tính là trả lời sai. Máy
 
 ### 3.5. Người chơi chính bỏ qua câu hỏi
 
-Mỗi người chơi có tổng cộng **2 lần được phép bỏ qua trong một cuộc chơi**, chỉ sử dụng được khi đang là người chơi chính. Số lượt bỏ qua đã dùng được giữ nguyên qua các lần đảm nhận vai trò. Người chơi chính có thể gửi yêu cầu bỏ qua trong 60 giây của mình, máy chủ vẫn chờ hết 30 giây dành cho người phụ để chốt câu trả lời. Nếu người chính gửi yêu cầu bỏ qua sớm, máy chủ ghi nhận lựa chọn đó nhưng chỉ xử lý kết quả khi thời gian của người phụ kết thúc. Sau đó, câu hỏi mới bắt đầu một lượt thời gian mới. Với mỗi câu hỏi, lựa chọn hợp lệ đầu tiên của người chơi chính (trả lời hoặc bỏ qua) được ghi nhận; người chơi không thể đổi lựa chọn sau đó.
+Mỗi người chơi có tổng cộng **2 lần được phép bỏ qua trong một cuộc chơi**, chỉ sử dụng được khi đang là người chơi chính. Số lượt bỏ qua đã dùng được giữ nguyên qua các lần đảm nhận vai trò. Người chơi chính có thể gửi yêu cầu bỏ qua trong 60 giây của mình. Máy chủ ghi nhận lựa chọn bỏ qua và chốt câu trả lời ngay khi tất cả người chơi phụ còn tham gia đã gửi đáp án, kể cả trước khi hết 30 giây dành cho người phụ. Nếu vẫn còn người phụ chưa trả lời, máy chủ chốt khi hết 30 giây hoặc khi tất cả người phụ còn tham gia đã trả lời. Sau đó, câu hỏi mới bắt đầu một lượt thời gian mới. Với mỗi câu hỏi, lựa chọn hợp lệ đầu tiên của người chơi chính (trả lời hoặc bỏ qua) được ghi nhận; người chơi không thể đổi lựa chọn sau đó.
 
 - Nếu có người chơi phụ trả lời đúng, người chơi chính giữ lại một nửa số điểm hiện có; nửa điểm còn lại cùng với tổng điểm của người chơi phụ trả lời sai được chia đều cho những người chơi phụ trả lời đúng. Người chơi phụ trả lời sai hoặc hết giờ bị loại.
 - Nếu không có người chơi phụ nào trả lời đúng, không có điểm nào được chuyển. Người chơi chính giữ nguyên điểm và chiến thắng vì là người duy nhất còn lại; những người chơi phụ trả lời sai hoặc hết giờ bị loại.
@@ -98,7 +98,7 @@ Trong công thức trên, `floor(x)` là lấy số nguyên xuống; vì điểm
 6. Máy chủ xử lý kết quả, cập nhật điểm, người bị loại và người chơi chính của lượt tiếp theo.
 7. Kết quả được gửi đến các máy khách. Cuộc chơi tiếp tục hoặc kết thúc theo luật.
 
-## 5. Chức năng dự kiến
+## 5. Chức năng chính
 
 ### Máy chủ (server)
 
@@ -109,6 +109,7 @@ Trong công thức trên, `floor(x)` là lấy số nguyên xuống; vì điểm
 - Xác định thứ tự trả lời đúng để chọn người chơi chính.
 - Kiểm tra quyền bỏ qua, tính điểm và xử lý trạng thái bị loại.
 - Gửi thông báo vai trò, câu hỏi, kết quả và kết thúc cuộc chơi đến các máy khách.
+- Ghi nhật ký kết nối, tài khoản, diễn biến ván chơi và lỗi.
 
 ### Máy khách (client)
 
@@ -134,7 +135,7 @@ Trong công thức trên, `floor(x)` là lấy số nguyên xuống; vì điểm
 6. Hai quyền bỏ qua được tính theo từng người chơi hay theo mỗi lần đảm nhận vai trò người chơi chính.
    - Mỗi người chơi có tổng cộng 2 lượt bỏ qua trong một cuộc chơi, chỉ dùng được khi đang là người chơi chính. Số lượt đã dùng được giữ nguyên qua các lần đảm nhận vai trò.
 7. Thời điểm được yêu cầu bỏ qua và cách xử lý câu trả lời đã gửi khi chuyển câu hỏi.
-   - Người chơi chính có thể gửi yêu cầu bỏ qua trong 60 giây trả lời của mình. Lựa chọn hợp lệ đầu tiên của người chơi chính (trả lời hoặc bỏ qua) được ghi nhận và không thể đổi sau đó. Máy chủ vẫn chờ hết 30 giây của người chơi phụ để chốt câu trả lời và tính điểm. Nếu người chơi chính yêu cầu bỏ qua sớm, máy chủ ghi nhận yêu cầu và xử lý theo luật bỏ qua ở mục 3.5. Câu hỏi mới bắt đầu lượt thời gian mới: 30 giây cho người chơi phụ và 60 giây cho người chơi chính.
+   - Người chơi chính có thể gửi yêu cầu bỏ qua trong 60 giây trả lời của mình. Lựa chọn hợp lệ đầu tiên của người chơi chính (trả lời hoặc bỏ qua) được ghi nhận và không thể đổi sau đó. Khi người chơi chính bỏ qua, máy chủ chốt ngay nếu tất cả người chơi phụ còn tham gia đã trả lời; nếu chưa, máy chủ chốt sau khi hết 30 giây dành cho người phụ. Máy chủ xử lý theo luật bỏ qua ở mục 3.5. Câu hỏi mới bắt đầu lượt thời gian mới: 30 giây cho người chơi phụ và 60 giây cho người chơi chính.
 8. Cách biểu diễn điểm lẻ, làm tròn và xử lý phần dư khi chia điểm.
    - Điểm được lưu đến 2 chữ số thập phân và tính theo đơn vị `0,01`. Phần dư khi chia được phát từng `0,01` cho người nhận theo thứ tự trả lời đúng nhanh nhất. Khi bỏ qua, nếu `100 * P` là số lẻ, điểm người chơi chính giữ lại được làm tròn xuống đến `0,01`; phần còn lại được đưa vào quỹ chia.
 9. Cách xử lý khi người chơi mất kết nối hoặc rời cuộc chơi.
@@ -145,7 +146,7 @@ Trong công thức trên, `floor(x)` là lấy số nguyên xuống; vì điểm
 - Client và server trao đổi lệnh văn bản theo dòng qua TCP. Server dùng `select()` với socket nonblocking và quản lý tối đa 100 kết nối đồng thời.
 - Đã triển khai đăng ký, đăng nhập và đăng xuất trên terminal. Tài khoản được lưu qua các lần khởi động. Phiên đăng nhập gắn với kết nối và được giải phóng khi đăng xuất hoặc ngắt kết nối.
 - Đã triển khai một phòng chờ chung. Client nhận cập nhật số người và quyền chủ phòng. Chủ phòng có thể bắt đầu khi có ít nhất hai người và ngân hàng câu hỏi hợp lệ. Vòng chọn phát cùng câu mở màn cho mọi người, nhận đáp án và công bố người chính, người phụ. Các lượt chính thức dùng hạn 30/60 giây. Khi người chính trả lời đúng, server cộng điểm, loại người phụ sai hoặc hết giờ và phát câu tiếp theo hoặc công bố người thắng. Khi người chính trả lời sai, hết giờ hoặc mất kết nối, server chia quỹ điểm của người chính cho các phụ đúng, đổi vai hoặc kết thúc ván. Người chính có thể dùng quyền bỏ qua. Server áp dụng cách chia điểm và kết thúc ván theo mục 3.5.
-- `make test` chạy ba bộ kiểm thử client, tài khoản và server, gồm ghép/tách dòng TCP, gửi thiếu byte và từ chối phiên trùng.
+- `make test` chạy ba bộ kiểm thử client, tài khoản và server, gồm ghép/tách dòng TCP, gửi thiếu byte, từ chối phiên trùng, xử lý lượt chơi và ghi nhật ký. Lệnh này không đo coverage.
 
 ## 8. Chạy thử tài khoản và phòng chờ trên terminal
 
@@ -156,7 +157,7 @@ Cài công cụ biên dịch và thư viện (một lần):
 ```bash
 # Ubuntu / WSL
 sudo apt update
-sudo apt install build-essential libsodium-dev gdb
+sudo apt install build-essential libsodium-dev
 
 # macOS (Homebrew)
 brew install libsodium
@@ -176,7 +177,7 @@ Mở terminal thứ hai, cũng tại thư mục gốc repo:
 ./src/client
 ```
 
-Khi cần dọn các file đã biên dịch, chạy `make clean`. Muốn chạy lại sau khi dọn thì dùng `make` trước.
+Khi cần dọn các file đã biên dịch, chạy `make clean`. Muốn chạy lại sau khi dọn thì dùng `make` trước. Lệnh này không xóa dữ liệu tài khoản hoặc nhật ký.
 
 Menu chính có `1. Đăng ký` và `2. Đăng nhập`; lựa chọn khác sẽ báo lỗi. Nhập `/back` tại các bước đăng ký/đăng nhập để quay lại menu. Dùng Ctrl+D ở dòng nhập trống hoặc Ctrl+C để thoát client.
 
@@ -186,13 +187,23 @@ Menu chính có `1. Đăng ký` và `2. Đăng nhập`; lựa chọn khác sẽ 
 
 Server tự tạo `data/accounts.tsv`. Luôn chạy từ gốc repo như trên để dùng chung một file dữ liệu. Mỗi dòng gồm `id`, `username`, `password_hash`, phân cách bằng tab; không có dòng tiêu đề. Mật khẩu được băm Argon2id bằng libsodium; chuỗi lưu chứa cả salt và tham số băm. Tài khoản vẫn còn khi khởi động lại server.
 
+Thư mục `data/` được Git bỏ qua, nên tài khoản và nhật ký cục bộ không được đưa lên GitHub. Bản clone mới sẽ được server tạo dữ liệu riêng khi chạy.
+
+### Nhật ký máy chủ
+
+Server ghi nối tiếp vào `data/server.log`. Mỗi dòng có thời gian theo múi giờ máy chủ, mức log và sự kiện: kết nối, tài khoản, phòng chờ, ván chơi, đáp án, điểm, kết quả và các lỗi. Điểm trong log tính theo đơn vị `0,01`; mã kết nối chỉ duy nhất trong một lần chạy server. Log không ghi mật khẩu, hash hoặc nội dung lệnh thô.
+
+Xem log bằng `tail -f data/server.log`. Nếu không mở được file, server báo lỗi và không khởi động; nếu ghi hoặc đóng file lỗi, server báo trên stderr. Khi ghi lỗi, server tiếp tục phục vụ nhưng không ghi thêm log trong lần chạy đó: cần kiểm tra quyền truy cập, dung lượng đĩa rồi khởi động lại. File log không tự xoay vòng, người quản trị cần theo dõi dung lượng và bảo vệ quyền truy cập. Việc ghi và xả log đồng bộ có thể ảnh hưởng hiệu năng khi tải cao.
+
 ### Thử phòng chờ
 
 Mở hai client và đăng nhập bằng hai tài khoản khác nhau. Chọn **Vào phòng chờ** trên cả hai. Màn hình chỉ hiển thị số người và các lựa chọn theo vai trò. Người vào đầu tiên là chủ phòng và có thể chọn **Bắt đầu cuộc thi** hoặc **Rời phòng**. Người chơi còn lại chỉ có mục **Rời phòng**.
 
 Khi chủ phòng rời hoặc mất kết nối, người vào sớm nhất còn lại tự nhận quyền chủ phòng. Khi có ít nhất hai người và chủ phòng chọn bắt đầu, cả hai client hiện **Cuộc thi đã bắt đầu** và cùng một câu hỏi chọn người chơi chính. Mỗi người nhập một đáp án A–D trong 30 giây. Server công bố vai trò ngay khi nhận đáp án đúng đầu tiên. Nếu tất cả trả lời sai hoặc hết giờ mà chưa ai đúng, mọi người nhận câu khác.
 
-Sau khi phân vai, mỗi người bắt đầu với **10 điểm và 2 quyền bỏ qua**. Các client đang thi nhận cùng một câu chính thức mới. Người phụ có **30 giây**, người chính có **60 giây**. Server chốt ngay khi tất cả người chơi còn tham gia đã trả lời. Nếu người chính dùng `/skip`, server trừ một quyền và chờ hết 30 giây dành cho người phụ. Mỗi người có hai quyền cho cả ván và giữ số quyền còn lại khi đổi câu hoặc đổi vai. Nếu vẫn còn người chưa trả lời, server chốt sau khi hết 30 giây của người phụ và người chính đã trả lời hoặc hết hạn. Khi người chính trả lời đúng, client hiện đáp án đúng và điểm mới. Người phụ trả lời sai, hết hạn hoặc mất kết nối trong lượt chuyển điểm cho người chính và bị loại. Người bị loại còn kết nối có thể theo dõi kết quả. Người chính giữ vai trò ở câu tiếp theo hoặc thắng nếu không còn người phụ đúng. Khi người chính sai hoặc hết giờ, điểm của người chính được chia cho người phụ đúng. Điểm của người phụ bị loại rời khỏi ván. Nếu còn nhiều người phụ đúng, người trả lời đúng nhanh nhất lên làm người chính. Nếu chỉ còn một người phụ đúng, người đó thắng. Nếu tất cả đều sai, ván kết thúc mà không có người thắng. Có thể thoát bằng Ctrl+D hoặc Ctrl+C. Khi tất cả người tham gia đã ngắt kết nối, phòng mở lại.
+Sau khi phân vai, mỗi người bắt đầu với **10 điểm và 2 quyền bỏ qua**. Các client đang thi nhận cùng một câu chính thức mới. Người phụ có **30 giây**, người chính có **60 giây**. Server chốt ngay khi tất cả người chơi còn tham gia đã trả lời. Nếu người chính dùng `/skip`, server trừ một quyền và chốt ngay nếu tất cả người phụ còn tham gia đã trả lời; nếu chưa, server chốt sau khi hết 30 giây dành cho người phụ. Mỗi người có hai quyền cho cả ván và giữ số quyền còn lại khi đổi câu hoặc đổi vai. Nếu vẫn còn người chưa trả lời, server chốt sau khi hết 30 giây của người phụ và người chính đã trả lời hoặc hết hạn. Khi người chính trả lời đúng, client hiện đáp án đúng và điểm mới. Người phụ trả lời sai, hết hạn hoặc mất kết nối trong lượt chuyển điểm cho người chính và bị loại. Người bị loại còn kết nối có thể theo dõi kết quả. Người chính giữ vai trò ở câu tiếp theo hoặc thắng nếu không còn người phụ đúng. Khi người chính sai hoặc hết giờ, điểm của người chính được chia cho người phụ đúng. Điểm của người phụ bị loại rời khỏi ván. Nếu còn nhiều người phụ đúng, người trả lời đúng nhanh nhất lên làm người chính. Nếu chỉ còn một người phụ đúng, người đó thắng. Nếu tất cả đều sai, ván kết thúc mà không có người thắng.
+
+Sau khi công bố kết quả, tất cả người chơi còn kết nối, kể cả người đã bị loại, tự trở về phòng chờ. Chủ phòng vẫn là người vào phòng sớm nhất còn lại và có thể bắt đầu ván mới khi có ít nhất hai người. Khi ván mới bắt đầu, mỗi người có lại 10 điểm và 2 quyền bỏ qua. Có thể rời phòng qua menu hoặc thoát client bằng Ctrl+D hay Ctrl+C.
 
 ### Ngân hàng câu hỏi
 
@@ -202,7 +213,9 @@ Các câu được xáo trộn đầu ván và lấy theo thứ tự đã xáo. 
 
 ### Giao thức tài khoản, phòng chờ và câu hỏi
 
-Client hiển thị menu tại terminal rồi gửi một lệnh văn bản. Mỗi lệnh và phản hồi kết thúc bằng LF (`\n`). Server cũng chấp nhận lệnh kết thúc bằng CRLF. Mỗi dòng lệnh có tối đa 1023 byte trước LF.
+Client hiển thị menu tại terminal rồi gửi một lệnh văn bản. Mỗi lệnh và phản hồi kết thúc bằng LF (`\n`). Server cũng chấp nhận lệnh kết thúc bằng CRLF. Mỗi dòng lệnh có tối đa 1023 byte trước LF. Server đóng kết nối nếu một dòng vượt giới hạn này.
+
+Server xếp phản hồi và thông báo vào cùng một bộ đệm gửi cho mỗi client. Nếu bộ đệm đầy vì client đọc quá chậm, server đóng kết nối đó.
 
 | Lệnh | Phản hồi khi thành công |
 | --- | --- |
@@ -215,6 +228,6 @@ Client hiển thị menu tại terminal rồi gửi một lệnh văn bản. M�
 | `ANSWER <game_id> <round_id> <A–D>` | `200 OK` |
 | `SKIP <game_id> <round_id>` | `200 OK` |
 
-Server tự gửi `LOBBY <số_người> <HOST|PLAYER>` cho người trong phòng mỗi khi trạng thái phòng đổi, và `GAME_STARTED` khi cuộc thi bắt đầu. Bản tin `QUESTION` chứa ID cuộc, ID lượt, ID câu hỏi, thời hạn tính bằng giây, nội dung và bốn lựa chọn; các trường phân cách bằng tab. Server giữ đáp án đúng. Khi đổi câu, client nhận `SELECTION_RETRY` rồi đến `QUESTION` của lượt mới. Khi chọn được người chính, server gửi `ROLE <MAIN|SECONDARY> <tên người chính>`. Sau khi phân vai, server gửi `PLAYER_STATE <điểm_theo_đơn_vị_0,01> <quyền_bỏ_qua>` và `ROUND_QUESTION` có cùng cấu trúc trường với `QUESTION`. Thời hạn trong `ROUND_QUESTION` tùy theo vai trò. Khi chốt lượt chính thức, server gửi `ROUND_RESULT <đáp_án_đúng> <trạng_thái> <điểm_mới> <điểm_thay_đổi>` trước câu tiếp theo. Trạng thái là `MAIN`, `SKIPPED`, `CORRECT`, `WRONG`, `TIMEOUT` hoặc `SPECTATOR`. Hai trường điểm dùng đơn vị `0,01`. Khi ván kết thúc, server gửi `GAME_WON <tên> <điểm>` nếu có người thắng, hoặc `GAME_NO_WINNER` nếu mọi người bị loại. Client nhận các thông báo này ngay cả khi đang chờ nhập.
+Server tự gửi `LOBBY <số_người> <HOST|PLAYER>` cho người trong phòng mỗi khi trạng thái phòng đổi, và `GAME_STARTED` khi cuộc thi bắt đầu. Bản tin `QUESTION` chứa ID cuộc, ID lượt, ID câu hỏi, thời hạn tính bằng giây, nội dung và bốn lựa chọn; các trường phân cách bằng tab. Server giữ đáp án đúng. Khi đổi câu, client nhận `SELECTION_RETRY` rồi đến `QUESTION` của lượt mới. Khi chọn được người chính, server gửi `ROLE <MAIN|SECONDARY> <tên người chính>`. Sau khi phân vai, server gửi `PLAYER_STATE <điểm_theo_đơn_vị_0,01> <quyền_bỏ_qua>` và `ROUND_QUESTION` có cùng cấu trúc trường với `QUESTION`. Thời hạn trong `ROUND_QUESTION` tùy theo vai trò. Khi chốt lượt chính thức, server gửi `ROUND_RESULT <đáp_án_đúng> <trạng_thái> <điểm_mới> <điểm_thay_đổi>` trước câu tiếp theo. Trạng thái là `MAIN`, `SKIPPED`, `CORRECT`, `WRONG`, `TIMEOUT` hoặc `SPECTATOR`. Hai trường điểm dùng đơn vị `0,01`. Khi ván kết thúc, server gửi `GAME_WON <tên> <điểm>` nếu có người thắng, hoặc `GAME_NO_WINNER` nếu mọi người bị loại. Nếu chỉ còn một người trong vòng chọn, người đó nhận `GAME_WON`. Sau thông báo kết quả, tất cả người còn kết nối nhận `LOBBY` và trở về phòng chờ. Client nhận các thông báo này ngay cả khi đang chờ nhập.
 
 Server trả một dòng lỗi khi cần, ví dụ `400 BAD_REQUEST`, `401 INVALID_CREDENTIALS` hoặc `409 ALREADY_LOGGED_IN`. Server ghép dữ liệu cho đến hết dòng và xử lý các lệnh theo thứ tự nhận trên từng kết nối. `src/accounts.h` kiểm tra quy tắc, đọc/ghi và xác thực tài khoản.

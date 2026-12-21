@@ -1,9 +1,11 @@
 #include <stdio.h>
+#include <stdarg.h>
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <limits.h>
 #include <sys/select.h>
 #include <sys/socket.h>
 #include <netinet/in.h>
@@ -21,25 +23,21 @@
 #define MAIN_SECONDS 60
 #define INITIAL_SCORE_CENTS 1000
 #define INITIAL_SKIPS 2
-#define RESULT_BUFFER_SIZE 512
+#define OUTPUT_SIZE (4 * BUFFER_SIZE)
 #define NS_PER_SECOND INT64_C(1000000000)
+#define LOG_FILE "data/server.log"
 
 typedef struct
 {
     int fd;
+    unsigned long long connection_id;
     unsigned int account_id;
     char username[USERNAME_MAX + 1];
     char input[BUFFER_SIZE];
     size_t input_len;
-    int discard_until_newline;
-    const char *response;
-    size_t response_bytes_sent;
-    int lobby_update_pending;
-    int game_started_pending;
-    char lobby_event[BUFFER_SIZE + RESULT_BUFFER_SIZE + 128];
-    char pending_results[RESULT_BUFFER_SIZE];
-    size_t pending_result_len;
-    int result_buffer_full;
+    char output[OUTPUT_SIZE];
+    size_t output_len;
+    int output_full;
     char answer;
     unsigned int answer_order;
     int eliminated;
@@ -51,9 +49,7 @@ typedef enum
 {
     WAITING,
     SELECTING,
-    PLAYING,
-    GAME_FINISHED,
-    GAME_WITHOUT_WINNER
+    PLAYING
 } GamePhase;
 
 typedef struct
@@ -64,20 +60,76 @@ typedef struct
     unsigned int game_id;
     unsigned int round_id;
     int64_t deadline;
-    int64_t secondary_deadline;
     unsigned int answer_order;
     int departed_secondary_points;
     int main_round_points;
-    int main_skipped;
-    int winner_score_cents;
     QuestionBank questions;
     const Question *question;
     Client *main_player;
-    char main_username[USERNAME_MAX + 1];
-    char winner_username[USERNAME_MAX + 1];
 } Lobby;
 
 static Lobby lobby;
+static FILE *log_file;
+static int log_failed;
+static unsigned long long last_connection_id;
+
+static int open_log(void)
+{
+    if (log_file != NULL)
+        return 1;
+    log_file = fopen(LOG_FILE, "a");
+    if (log_file == NULL)
+    {
+        perror(LOG_FILE);
+        return 0;
+    }
+    log_failed = 0;
+    return 1;
+}
+
+static int write_log(const char *level, const char *format, ...)
+{
+    if (log_file == NULL || log_failed)
+        return 0;
+
+    int saved_errno = errno;
+    time_t now = time(NULL);
+    struct tm local;
+    char timestamp[32];
+    if (now == (time_t)-1 || localtime_r(&now, &local) == NULL ||
+        strftime(timestamp, sizeof(timestamp), "%Y-%m-%dT%H:%M:%S%z", &local) == 0)
+    {
+        fputs("Không lấy được thời gian ghi log.\n", stderr);
+        log_failed = 1;
+        errno = saved_errno;
+        return 0;
+    }
+
+    int ok = fprintf(log_file, "%s %s ", timestamp, level) >= 0;
+    va_list args;
+    va_start(args, format);
+    if (vfprintf(log_file, format, args) < 0)
+        ok = 0;
+    va_end(args);
+    if (fputc('\n', log_file) == EOF || fflush(log_file) != 0)
+        ok = 0;
+    if (!ok)
+    {
+        fprintf(stderr, "Không ghi được %s: %s\n", LOG_FILE, strerror(errno));
+        log_failed = 1;
+    }
+    errno = saved_errno;
+    return ok;
+}
+
+static void close_log(void)
+{
+    if (log_file == NULL)
+        return;
+    if (fclose(log_file) != 0)
+        perror(LOG_FILE);
+    log_file = NULL;
+}
 
 static int find_player(const Client *client)
 {
@@ -89,11 +141,40 @@ static int find_player(const Client *client)
     return -1;
 }
 
+static void queue_output(Client *client, const char *format, ...)
+{
+    if (client->output_full)
+        return;
+
+    char *tail = client->output + client->output_len;
+    size_t space_left = sizeof(client->output) - client->output_len;
+    va_list args;
+    va_start(args, format);
+    int length = vsnprintf(tail, space_left, format, args);
+    va_end(args);
+
+    if (length < 0 || (size_t)length >= space_left)
+    {
+        *tail = '\0';
+        client->output_full = 1;
+        write_log("ERROR", "event=OUTPUT_FULL connection=%llu account=%u",
+                  client->connection_id, client->account_id);
+        return;
+    }
+    client->output_len += (size_t)length;
+}
+
+static void queue_lobby(Client *client)
+{
+    queue_output(client, "LOBBY %d %s\n", lobby.player_count,
+                 lobby.players[0] == client ? "HOST" : "PLAYER");
+}
+
 static void notify_lobby(void)
 {
     for (int i = 0; i < lobby.player_count; i++)
     {
-        lobby.players[i]->lobby_update_pending = 1;
+        queue_lobby(lobby.players[i]);
     }
 }
 
@@ -102,10 +183,17 @@ static int64_t monotonic_time(void)
     struct timespec now;
     if (clock_gettime(CLOCK_MONOTONIC, &now) != 0)
     {
+        write_log("ERROR", "event=CLOCK_ERROR errno=%d", errno);
         perror("clock_gettime");
+        close_log();
         exit(EXIT_FAILURE);
     }
     return (int64_t)now.tv_sec * NS_PER_SECOND + now.tv_nsec;
+}
+
+static int64_t secondary_deadline(void)
+{
+    return lobby.deadline - (MAIN_SECONDS - SECONDARY_SECONDS) * NS_PER_SECOND;
 }
 
 static void open_question(void)
@@ -117,7 +205,6 @@ static void open_question(void)
     {
         lobby.players[i]->answer = '\0';
     }
-    notify_lobby();
 }
 
 static void start_selection(int64_t now)
@@ -126,19 +213,40 @@ static void start_selection(int64_t now)
     lobby.deadline = now + SELECTION_SECONDS * NS_PER_SECOND;
     lobby.main_player = NULL;
     open_question();
+    write_log("INFO", "event=SELECTION_STARTED game=%u round=%u question=%u retry=%d",
+              lobby.game_id, lobby.round_id, lobby.question->id, lobby.round_id > 1);
+    const char *retry = lobby.round_id > 1 ? "SELECTION_RETRY\n" : "";
+    for (int i = 0; i < lobby.player_count; i++)
+    {
+        queue_output(lobby.players[i], "%sQUESTION\t%u\t%u\t%u\t%d\t%s\n", retry,
+                     lobby.game_id, lobby.round_id, lobby.question->id, SELECTION_SECONDS,
+                     lobby.question->fields);
+    }
 }
 
 static void start_official_round(Client *main_player, int64_t now)
 {
     lobby.phase = PLAYING;
     lobby.main_player = main_player;
-    strcpy(lobby.main_username, main_player->username);
-    lobby.secondary_deadline = now + SECONDARY_SECONDS * NS_PER_SECOND;
     lobby.deadline = now + MAIN_SECONDS * NS_PER_SECOND;
     lobby.departed_secondary_points = 0;
     lobby.main_round_points = main_player->score_cents;
-    lobby.main_skipped = 0;
     open_question();
+    write_log("INFO", "event=ROUND_STARTED game=%u round=%u question=%u main_account=%u main_connection=%llu",
+              lobby.game_id, lobby.round_id, lobby.question->id, main_player->account_id,
+              main_player->connection_id);
+    for (int i = 0; i < lobby.player_count; i++)
+    {
+        Client *player = lobby.players[i];
+        if (player->eliminated)
+            continue;
+
+        int is_main = player == main_player;
+        queue_output(player, "ROLE %s %s\nPLAYER_STATE %d %d\nROUND_QUESTION\t%u\t%u\t%u\t%d\t%s\n",
+                     is_main ? "MAIN" : "SECONDARY", main_player->username,
+                     player->score_cents, player->skips_left, lobby.game_id, lobby.round_id,
+                     lobby.question->id, is_main ? MAIN_SECONDS : SECONDARY_SECONDS, lobby.question->fields);
+    }
 }
 
 static int all_players_answered(void)
@@ -153,15 +261,10 @@ static int all_players_answered(void)
 
 static void queue_round_result(Client *client, char correct_answer, const char *status, int gain)
 {
-    size_t space_left = sizeof(client->pending_results) - client->pending_result_len;
-    int length = snprintf(client->pending_results + client->pending_result_len, space_left,
-                          "ROUND_RESULT %c %s %d %d\n", correct_answer, status, client->score_cents, gain);
-    if (length < 0 || (size_t)length >= space_left)
-    {
-        client->result_buffer_full = 1;
-        return;
-    }
-    client->pending_result_len += (size_t)length;
+    write_log("INFO", "event=ROUND_RESULT game=%u round=%u connection=%llu account=%u status=%s correct=%c before=%d change=%d after=%d",
+              lobby.game_id, lobby.round_id, client->connection_id, client->account_id,
+              status, correct_answer, client->score_cents - gain, gain, client->score_cents);
+    queue_output(client, "ROUND_RESULT %c %s %d %d\n", correct_answer, status, client->score_cents, gain);
 }
 
 static int eliminate_player(Client *player, char correct_answer)
@@ -173,15 +276,29 @@ static int eliminate_player(Client *player, char correct_answer)
     return lost_points;
 }
 
+static void return_to_lobby(void)
+{
+    lobby.phase = WAITING;
+    lobby.question = NULL;
+    lobby.main_player = NULL;
+    clear_questions(&lobby.questions);
+    notify_lobby();
+}
+
 static void finish_game(const Client *winner)
 {
-    lobby.phase = winner == NULL ? GAME_WITHOUT_WINNER : GAME_FINISHED;
-    if (winner != NULL)
+    write_log("INFO", "event=GAME_FINISHED game=%u round=%u outcome=%s winner_account=%u score=%d",
+              lobby.game_id, lobby.round_id, winner != NULL ? "WIN" : "NO_WINNER",
+              winner != NULL ? winner->account_id : 0, winner != NULL ? winner->score_cents : 0);
+    for (int i = 0; i < lobby.player_count; i++)
     {
-        strcpy(lobby.winner_username, winner->username);
-        lobby.winner_score_cents = winner->score_cents;
+        Client *player = lobby.players[i];
+        if (winner != NULL)
+            queue_output(player, "GAME_WON %s %d\n", winner->username, winner->score_cents);
+        else
+            queue_output(player, "GAME_NO_WINNER\n");
     }
-    notify_lobby();
+    return_to_lobby();
 }
 
 typedef struct
@@ -288,10 +405,10 @@ static void finish_round_if_ready(int64_t now)
 {
     if (lobby.phase != PLAYING)
         return;
-    int skipped = lobby.main_player != NULL && lobby.main_skipped;
-    if (now < lobby.secondary_deadline && (skipped || !all_players_answered()))
+    int skipped = lobby.main_player != NULL && lobby.main_player->answer == 'S';
+    if (now < secondary_deadline() && !all_players_answered())
         return;
-    if (lobby.main_player != NULL && !skipped && lobby.main_player->answer == '\0' && now < lobby.deadline)
+    if (lobby.main_player != NULL && lobby.main_player->answer == '\0' && now < lobby.deadline)
         return;
 
     if (skipped)
@@ -313,7 +430,7 @@ static void retry_selection_if_needed(int64_t now)
     start_selection(now);
 }
 
-static void leave_lobby(Client *client)
+static void leave_lobby(Client *client, const char *reason)
 {
     int index = find_player(client);
     if (index == -1)
@@ -329,13 +446,19 @@ static void leave_lobby(Client *client)
         lobby.players[i] = lobby.players[i + 1];
     }
     lobby.players[lobby.player_count] = NULL;
-    client->lobby_update_pending = 0;
-    client->game_started_pending = 0;
-    client->pending_result_len = 0;
-    client->result_buffer_full = 0;
+    write_log("INFO", "event=LOBBY_LEFT game=%u round=%u connection=%llu account=%u reason=%s phase=%d score=%d eliminated=%d main=%d remaining=%d",
+              lobby.game_id, lobby.round_id, client->connection_id, client->account_id,
+              reason, lobby.phase, client->score_cents, client->eliminated,
+              client == lobby.main_player, lobby.player_count);
+    if (index == 0 && lobby.player_count > 0)
+        write_log("INFO", "event=HOST_CHANGED account=%u connection=%llu",
+                  lobby.players[0]->account_id, lobby.players[0]->connection_id);
 
     if (lobby.player_count == 0)
     {
+        if (lobby.phase != WAITING)
+            write_log("INFO", "event=GAME_FINISHED game=%u round=%u outcome=ABANDONED",
+                      lobby.game_id, lobby.round_id);
         lobby.phase = WAITING;
         lobby.question = NULL;
         lobby.main_player = NULL;
@@ -351,14 +474,14 @@ static void leave_lobby(Client *client)
     }
     else if (lobby.phase == SELECTING && lobby.player_count == 1)
     {
-        lobby.phase = GAME_FINISHED;
-        lobby.main_player = NULL;
-        notify_lobby();
+        write_log("INFO", "event=GAME_FINISHED game=%u round=%u outcome=WIN reason=LAST_PLAYER_SELECTION winner_account=%u score=%d",
+                  lobby.game_id, lobby.round_id, lobby.players[0]->account_id,
+                  lobby.players[0]->score_cents);
+        queue_output(lobby.players[0], "GAME_WON\n");
+        return_to_lobby();
     }
     else if (lobby.phase == SELECTING)
         retry_selection_if_needed(monotonic_time());
-    else if (client == lobby.main_player)
-        lobby.main_player = NULL;
 }
 
 static const char *handle_lobby_command(Client *client, const char *command)
@@ -373,22 +496,28 @@ static const char *handle_lobby_command(Client *client, const char *command)
     {
         if (index >= 0)
         {
-            client->lobby_update_pending = 1;
-            return "200 OK\n";
+            queue_output(client, "200 OK\n");
+            queue_lobby(client);
+            return NULL;
         }
         if (lobby.player_count == MAX_CLIENTS)
             return "409 LOBBY_FULL\n";
         lobby.players[lobby.player_count++] = client;
+        write_log("INFO", "event=LOBBY_JOINED connection=%llu account=%u players=%d role=%s",
+                  client->connection_id, client->account_id, lobby.player_count,
+                  lobby.player_count == 1 ? "HOST" : "PLAYER");
+        queue_output(client, "200 OK\n");
         notify_lobby();
-        return "200 OK\n";
+        return NULL;
     }
 
     if (index == -1)
         return "409 NOT_IN_LOBBY\n";
     if (strcmp(command, "LEAVE_GAME") == 0)
     {
-        leave_lobby(client);
-        return "200 OK\n";
+        queue_output(client, "200 OK\n");
+        leave_lobby(client, "LEAVE");
+        return NULL;
     }
 
     if (index != 0)
@@ -400,16 +529,19 @@ static const char *handle_lobby_command(Client *client, const char *command)
 
     lobby.game_id++;
     lobby.round_id = 0;
-    lobby.winner_score_cents = 0;
+    write_log("INFO", "event=GAME_STARTED game=%u host_account=%u players=%d",
+              lobby.game_id, client->account_id, lobby.player_count);
+    queue_output(client, "200 OK\n");
     for (int i = 0; i < lobby.player_count; i++)
     {
-        lobby.players[i]->game_started_pending = 1;
-        lobby.players[i]->score_cents = INITIAL_SCORE_CENTS;
-        lobby.players[i]->skips_left = INITIAL_SKIPS;
-        lobby.players[i]->eliminated = 0;
+        Client *player = lobby.players[i];
+        player->score_cents = INITIAL_SCORE_CENTS;
+        player->skips_left = INITIAL_SKIPS;
+        player->eliminated = 0;
+        queue_output(player, "GAME_STARTED\n");
     }
     start_selection(monotonic_time());
-    return "200 OK\n";
+    return NULL;
 }
 
 static const char *validate_round_action(const Client *client, const char *game, const char *round)
@@ -433,11 +565,6 @@ static const char *validate_round_action(const Client *client, const char *game,
     return NULL;
 }
 
-static int player_has_acted(const Client *client)
-{
-    return client->answer != '\0' || (client == lobby.main_player && lobby.main_skipped);
-}
-
 static const char *handle_answer(Client *client, const char *game, const char *round, const char *answer)
 {
     const char *error = validate_round_action(client, game, round);
@@ -449,22 +576,27 @@ static const char *handle_answer(Client *client, const char *game, const char *r
     int64_t now = monotonic_time();
     int64_t answer_deadline = lobby.deadline;
     if (lobby.phase == PLAYING && client != lobby.main_player)
-        answer_deadline = lobby.secondary_deadline;
+        answer_deadline = secondary_deadline();
     if (now >= answer_deadline)
         return "409 ROUND_CLOSED\n";
-    if (player_has_acted(client))
+    if (client->answer != '\0')
         return "409 ALREADY_ANSWERED\n";
 
     client->answer = answer[0];
     // Vòng lặp xử lý tuần tự nên thứ tự này phân định cả các đáp án cùng thời điểm.
     client->answer_order = ++lobby.answer_order;
+    write_log("INFO", "event=ANSWER game=%u round=%u connection=%llu account=%u role=%s answer=%c order=%u",
+              lobby.game_id, lobby.round_id, client->connection_id, client->account_id,
+              lobby.phase == SELECTING ? "SELECTING" : client == lobby.main_player ? "MAIN" : "SECONDARY",
+              client->answer, client->answer_order);
+    queue_output(client, "200 OK\n");
     if (lobby.phase == PLAYING)
         finish_round_if_ready(now);
     else if (client->answer == lobby.question->answer)
         start_official_round(client, now);
     else
         retry_selection_if_needed(now);
-    return "200 OK\n";
+    return NULL;
 }
 
 static const char *handle_skip(Client *client, const char *game, const char *round)
@@ -478,69 +610,21 @@ static const char *handle_skip(Client *client, const char *game, const char *rou
     int64_t now = monotonic_time();
     if (now >= lobby.deadline)
         return "409 ROUND_CLOSED\n";
-    if (player_has_acted(client))
+    if (client->answer != '\0')
         return "409 ALREADY_ANSWERED\n";
     if (client->skips_left == 0)
         return "409 NO_SKIPS_LEFT\n";
 
     client->skips_left--;
-    lobby.main_skipped = 1;
+    client->answer = 'S'; // Đánh dấu bỏ qua cho câu hiện tại.
+    write_log("INFO", "event=SKIP game=%u round=%u connection=%llu account=%u skips_left=%d",
+              lobby.game_id, lobby.round_id, client->connection_id, client->account_id, client->skips_left);
+    queue_output(client, "200 OK\n");
     finish_round_if_ready(now);
-    return "200 OK\n";
+    return NULL;
 }
 
-static void prepare_lobby_event(Client *client)
-{
-    if (client->response != NULL || !client->lobby_update_pending)
-        return;
-
-    const char *start = client->game_started_pending ? "GAME_STARTED\n" : "";
-    size_t prefix_len = strlen(start);
-    memcpy(client->lobby_event, start, prefix_len);
-    memcpy(client->lobby_event + prefix_len, client->pending_results, client->pending_result_len);
-    prefix_len += client->pending_result_len;
-    char *event = client->lobby_event + prefix_len;
-    size_t space_left = sizeof(client->lobby_event) - prefix_len;
-    event[0] = '\0';
-
-    if (lobby.phase == WAITING)
-    {
-        snprintf(event, space_left, "LOBBY %d %s\n",
-                 lobby.player_count, lobby.players[0] == client ? "HOST" : "PLAYER");
-    }
-    else if (lobby.phase == SELECTING)
-    {
-        const char *retry = lobby.round_id > 1 ? "SELECTION_RETRY\n" : "";
-        snprintf(event, space_left,
-                 "%sQUESTION\t%u\t%u\t%u\t%d\t%s\n", retry,
-                 lobby.game_id, lobby.round_id, lobby.question->id, SELECTION_SECONDS, lobby.question->fields);
-    }
-    else if (lobby.phase == PLAYING && !client->eliminated)
-    {
-        int is_main = client == lobby.main_player;
-        snprintf(event, space_left,
-                 "ROLE %s %s\nPLAYER_STATE %d %d\nROUND_QUESTION\t%u\t%u\t%u\t%d\t%s\n",
-                 is_main ? "MAIN" : "SECONDARY", lobby.main_username,
-                 client->score_cents, client->skips_left, lobby.game_id, lobby.round_id, lobby.question->id,
-                 is_main ? MAIN_SECONDS : SECONDARY_SECONDS, lobby.question->fields);
-    }
-    else if (lobby.phase == GAME_FINISHED)
-    {
-        if (lobby.winner_score_cents > 0)
-            snprintf(event, space_left, "GAME_WON %s %d\n", lobby.winner_username, lobby.winner_score_cents);
-        else
-            snprintf(event, space_left, "GAME_WON\n");
-    }
-    else if (lobby.phase == GAME_WITHOUT_WINNER)
-        snprintf(event, space_left, "GAME_NO_WINNER\n");
-
-    if (client->lobby_event[0] != '\0')
-        client->response = client->lobby_event;
-    client->pending_result_len = 0;
-    client->lobby_update_pending = 0;
-    client->game_started_pending = 0;
-}
-
+// Trả NULL nếu phản hồi đã được xếp vào bộ đệm.
 static const char *handle_command(Client *client, const Client *clients, char *line)
 {
     char *saveptr;
@@ -570,10 +654,11 @@ static const char *handle_command(Client *client, const Client *clients, char *l
     {
         if (client->account_id == 0)
             return "401 NOT_LOGGED_IN\n";
-        leave_lobby(client);
+        queue_output(client, "200 OK\n");
+        leave_lobby(client, "LOGOUT");
         client->account_id = 0;
         client->username[0] = '\0';
-        return "200 OK\n";
+        return NULL;
     }
 
     if (username == NULL &&
@@ -625,37 +710,69 @@ static const char *handle_command(Client *client, const Client *clients, char *l
     return "400 BAD_REQUEST\n";
 }
 
-static void process_next_line(Client *client, const Client *clients)
+static void dispatch_command(Client *client, const Client *clients, char *line)
+{
+    char *command = line + strspn(line, " \t\r");
+    unsigned int previous_account = client->account_id;
+    unsigned int game_id = lobby.game_id;
+    unsigned int round_id = lobby.round_id;
+    const char *reply = handle_command(client, clients, line);
+    const char *actions[] = {"REGISTER", "LOGIN", "LOGOUT", "JOIN_GAME",
+                             "LEAVE_GAME", "START_GAME", "ANSWER", "SKIP"};
+    const char *action = "UNKNOWN";
+    for (size_t i = 0; i < sizeof(actions) / sizeof(actions[0]); i++)
+    {
+        if (strcmp(command, actions[i]) == 0)
+        {
+            action = actions[i];
+            break;
+        }
+    }
+    int authentication = strcmp(action, "REGISTER") == 0 ||
+                         strcmp(action, "LOGIN") == 0 || strcmp(action, "LOGOUT") == 0;
+    if (authentication || (reply != NULL && reply[0] != '2'))
+    {
+        const char *result = reply != NULL ? reply : "200 OK\n";
+        const char *reason = result + 4;
+        write_log(result[0] == '2' ? "INFO" : "WARN",
+                  "event=COMMAND action=%s connection=%llu account=%u game=%u round=%u status=%.3s reason=%.*s",
+                  action, client->connection_id,
+                  previous_account != 0 ? previous_account : client->account_id,
+                  game_id, round_id, result, (int)strcspn(reason, "\r\n"), reason);
+    }
+    if (reply != NULL)
+        queue_output(client, "%s", reply);
+}
+
+static int process_next_line(Client *client, const Client *clients)
 {
     char *newline = memchr(client->input, '\n', client->input_len);
     if (newline == NULL)
     {
         if (client->input_len == sizeof(client->input))
-        {
-            // Bỏ dòng quá dài cho tới khi gặp ký tự xuống dòng.
-            sodium_memzero(client->input, client->input_len);
-            client->input_len = 0;
-            client->discard_until_newline = 1;
-        }
-        return;
+            write_log("WARN", "event=INPUT_REJECTED connection=%llu account=%u reason=LINE_TOO_LONG",
+                      client->connection_id, client->account_id);
+        return client->input_len < sizeof(client->input);
     }
 
     size_t length = (size_t)(newline - client->input);
-    if (client->discard_until_newline || memchr(client->input, '\0', length) != NULL)
+    if (memchr(client->input, '\0', length) != NULL)
     {
-        client->response = "400 BAD_REQUEST\n";
+        write_log("WARN", "event=INPUT_REJECTED connection=%llu account=%u reason=EMBEDDED_NUL",
+                  client->connection_id, client->account_id);
+        queue_output(client, "400 BAD_REQUEST\n");
     }
     else
     {
         *newline = '\0';
-        client->response = handle_command(client, clients, client->input);
+        dispatch_command(client, clients, client->input);
     }
 
     size_t consumed = length + 1;
     client->input_len -= consumed;
     memmove(client->input, client->input + consumed, client->input_len);
     sodium_memzero(client->input + client->input_len, consumed);
-    client->discard_until_newline = 0;
+    return !client->output_full;
 }
 
 static int is_temporary_io_error(void)
@@ -670,42 +787,49 @@ static int read_client(Client *client, const Client *clients)
     size_t space_left = sizeof(client->input) - client->input_len;
     ssize_t bytes_received = recv(client->fd, input_tail, space_left, 0);
     if (bytes_received < 0)
-        return is_temporary_io_error();
+    {
+        int temporary = is_temporary_io_error();
+        if (!temporary)
+            write_log("ERROR", "event=RECV_ERROR connection=%llu account=%u errno=%d",
+                      client->connection_id, client->account_id, errno);
+        return temporary;
+    }
     if (bytes_received == 0)
         return 0;
 
     client->input_len += (size_t)bytes_received;
-    process_next_line(client, clients);
-    return 1;
+    return process_next_line(client, clients);
 }
 
 static int write_client(Client *client, const Client *clients)
 {
-    size_t response_len = strlen(client->response);
-    const char *pending = client->response + client->response_bytes_sent;
-    size_t bytes_left = response_len - client->response_bytes_sent;
-    ssize_t bytes_sent = send(client->fd, pending, bytes_left, MSG_NOSIGNAL);
+    ssize_t bytes_sent = send(client->fd, client->output, client->output_len, MSG_NOSIGNAL);
     if (bytes_sent < 0)
-        return is_temporary_io_error();
+    {
+        int temporary = is_temporary_io_error();
+        if (!temporary)
+            write_log("ERROR", "event=SEND_ERROR connection=%llu account=%u errno=%d",
+                      client->connection_id, client->account_id, errno);
+        return temporary;
+    }
     if (bytes_sent == 0)
         return 0;
 
-    client->response_bytes_sent += (size_t)bytes_sent;
-    if (client->response_bytes_sent < response_len)
-        return 1;
+    client->output_len -= (size_t)bytes_sent;
+    memmove(client->output, client->output + bytes_sent, client->output_len);
+    client->output[client->output_len] = '\0';
 
-    client->response = NULL;
-    client->response_bytes_sent = 0;
-    // Dòng tiếp theo có thể đã nằm sẵn trong bộ đệm.
-    if (!client->lobby_update_pending)
-        process_next_line(client, clients);
-    return 1;
+    // Dòng tiếp theo có thể đã nằm sẵn trong bộ đệm nhận.
+    return client->output_len != 0 || process_next_line(client, clients);
 }
 
 static void close_client(Client *client)
 {
     printf("Client %d disconnected.\n", client->fd);
-    leave_lobby(client);
+    const char *reason = client->output_full ? "OUTPUT_FULL" : "DISCONNECT";
+    write_log("INFO", "event=CONNECTION_CLOSED connection=%llu fd=%d account=%u reason=%s",
+              client->connection_id, client->fd, client->account_id, reason);
+    leave_lobby(client, reason);
     close(client->fd);
     sodium_memzero(client, sizeof(*client));
     client->fd = -1;
@@ -723,7 +847,10 @@ static void accept_client(int listener, Client *clients)
     if (fd == -1)
     {
         if (!is_temporary_io_error())
+        {
+            write_log("ERROR", "event=ACCEPT_ERROR errno=%d", errno);
             perror("accept");
+        }
         return;
     }
 
@@ -734,13 +861,25 @@ static void accept_client(int listener, Client *clients)
             continue;
         if (set_nonblocking(fd) == -1)
         {
+            write_log("ERROR", "event=CONNECTION_REJECTED fd=%d reason=FCNTL_ERROR errno=%d", fd, errno);
             perror("fcntl");
-            break;
+            close(fd);
+            return;
+        }
+        if (last_connection_id == ULLONG_MAX)
+        {
+            write_log("ERROR", "event=CONNECTION_REJECTED fd=%d reason=ID_EXHAUSTED", fd);
+            close(fd);
+            return;
         }
         client->fd = fd;
+        client->connection_id = ++last_connection_id;
+        write_log("INFO", "event=CONNECTION_OPEN connection=%llu fd=%d", client->connection_id, fd);
         printf("Client %d connected.\n", fd);
         return;
     }
+    write_log("WARN", "event=CONNECTION_REJECTED fd=%d reason=%s",
+              fd, fd >= FD_SETSIZE ? "FD_LIMIT" : "CAPACITY");
     close(fd);
 }
 
@@ -751,23 +890,32 @@ int main()
         fprintf(stderr, "Không khởi tạo được libsodium hoặc data/accounts.tsv.\n");
         return EXIT_FAILURE;
     }
+    if (!open_log())
+        return EXIT_FAILURE;
 
+    write_log("INFO", "event=SERVER_STARTING");
     int listener = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
     if (listener == -1)
     {
+        write_log("ERROR", "event=STARTUP_ERROR operation=socket errno=%d", errno);
         perror("socket");
+        close_log();
         return EXIT_FAILURE;
     }
     if (listener >= FD_SETSIZE)
     {
+        write_log("ERROR", "event=STARTUP_ERROR operation=socket reason=FD_LIMIT");
         fprintf(stderr, "Socket máy chủ vượt giới hạn của select().\n");
         close(listener);
+        close_log();
         return EXIT_FAILURE;
     }
     if (set_nonblocking(listener) == -1)
     {
+        write_log("ERROR", "event=STARTUP_ERROR operation=fcntl errno=%d", errno);
         perror("fcntl");
         close(listener);
+        close_log();
         return EXIT_FAILURE;
     }
 
@@ -779,15 +927,19 @@ int main()
     int opt = 1;
     if (setsockopt(listener, SOL_SOCKET, SO_REUSEADDR, &opt, sizeof(opt)) == -1)
     {
+        write_log("ERROR", "event=STARTUP_ERROR operation=setsockopt errno=%d", errno);
         perror("setsockopt");
         close(listener);
+        close_log();
         return EXIT_FAILURE;
     }
     if (bind(listener, (struct sockaddr *)&server_addr, sizeof(server_addr)) == -1 ||
         listen(listener, MAX_CLIENTS) == -1)
     {
+        write_log("ERROR", "event=STARTUP_ERROR operation=bind_or_listen errno=%d", errno);
         perror("bind/listen");
         close(listener);
+        close_log();
         return EXIT_FAILURE;
     }
 
@@ -798,15 +950,9 @@ int main()
     }
 
     printf("Server is listening on port 8080...\n");
+    write_log("INFO", "event=SERVER_LISTENING port=8080");
     while (1)
     {
-        // Giới hạn số kết quả chờ ở các kết nối không đọc kịp.
-        for (int i = 0; i < MAX_CLIENTS; i++)
-        {
-            if (clients[i].fd != -1 && clients[i].result_buffer_full)
-                close_client(&clients[i]);
-        }
-
         int64_t wake_at = 0;
         if (lobby.phase == SELECTING || lobby.phase == PLAYING)
         {
@@ -816,8 +962,24 @@ int main()
             if (lobby.phase == SELECTING)
                 wake_at = lobby.deadline;
             else if (lobby.phase == PLAYING)
-                wake_at = now < lobby.secondary_deadline ? lobby.secondary_deadline : lobby.deadline;
+            {
+                int64_t secondary_limit = secondary_deadline();
+                wake_at = now < secondary_limit ? secondary_limit : lobby.deadline;
+            }
         }
+
+        int closed_client = 0;
+        for (int i = 0; i < MAX_CLIENTS; i++)
+        {
+            if (clients[i].fd != -1 && clients[i].output_full)
+            {
+                close_client(&clients[i]);
+                closed_client = 1;
+            }
+        }
+        // Rời phòng có thể tạo thêm thông báo và làm thay đổi thời hạn.
+        if (closed_client)
+            continue;
 
         fd_set read_fds;
         fd_set write_fds;
@@ -832,9 +994,8 @@ int main()
             if (client->fd == -1)
                 continue;
 
-            prepare_lobby_event(client);
-            // Gửi hết phản hồi trước khi xử lý lệnh tiếp theo.
-            if (client->response != NULL)
+            // Gửi hết dữ liệu chờ trước khi đọc lệnh tiếp theo.
+            if (client->output_len != 0)
                 FD_SET(client->fd, &write_fds);
             else
                 FD_SET(client->fd, &read_fds);
@@ -857,6 +1018,7 @@ int main()
         {
             if (errno == EINTR)
                 continue;
+            write_log("ERROR", "event=SELECT_ERROR errno=%d", errno);
             perror("select");
             break;
         }
@@ -864,14 +1026,14 @@ int main()
         for (size_t i = 0; i < MAX_CLIENTS; i++)
         {
             Client *client = &clients[i];
-            if (client->fd == -1)
+            if (client->fd == -1 || client->output_full)
                 continue;
             if (FD_ISSET(client->fd, &write_fds))
             {
                 if (!write_client(client, clients))
                     close_client(client);
             }
-            else if (FD_ISSET(client->fd, &read_fds))
+            else if (client->output_len == 0 && FD_ISSET(client->fd, &read_fds))
             {
                 if (!read_client(client, clients))
                     close_client(client);
@@ -888,5 +1050,7 @@ int main()
             close_client(&clients[i]);
     }
     close(listener);
+    write_log("INFO", "event=SERVER_STOPPED");
+    close_log();
     return EXIT_FAILURE;
 }

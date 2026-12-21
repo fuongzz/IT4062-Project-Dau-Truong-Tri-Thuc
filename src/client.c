@@ -265,6 +265,7 @@ static int run_lobby(int client_socket)
     int can_skip = 0;
     unsigned int game_id = 0;
     unsigned int round_id = 0;
+    unsigned int submitted_game = 0;
     unsigned int submitted_round = 0;
     char response[BUFFER_SIZE];
     size_t response_len = 0;
@@ -304,6 +305,15 @@ static int run_lobby(int client_socket)
                 int official_question = strncmp(response, "ROUND_QUESTION\t", sizeof("ROUND_QUESTION\t") - 1) == 0;
                 if (sscanf(response, "LOBBY %d %7s", &count, role) == 2)
                 {
+                    if (started)
+                    {
+                        started = 0;
+                        answer_open = 0;
+                        is_main = 0;
+                        can_skip = 0;
+                        if (input_len > 0)
+                            input_too_long = 1;
+                    }
                     player_count = count;
                     is_host = strcmp(role, "HOST") == 0;
                     if (pending == NONE)
@@ -314,7 +324,8 @@ static int run_lobby(int client_socket)
                     puts("\nCuộc thi đã bắt đầu");
                     fflush(stdout);
                     started = 1;
-                    pending = NONE;
+                    if (pending == STARTING)
+                        pending = NONE;
                 }
                 else if (started &&
                          (official_question || strncmp(response, "QUESTION\t", sizeof("QUESTION\t") - 1) == 0))
@@ -379,21 +390,28 @@ static int run_lobby(int client_socket)
                     {
                         if (pending == SKIPPING)
                         {
-                            if (submitted_round == round_id)
+                            if (started && submitted_game == game_id && submitted_round == round_id)
+                            {
                                 skips_left--;
-                            printf("Đã ghi nhận bỏ qua. Quyền bỏ qua còn lại: %d.\n", skips_left);
+                                printf("Đã ghi nhận bỏ qua. Quyền bỏ qua còn lại: %d.\n", skips_left);
+                            }
+                            else
+                                puts("Đã ghi nhận bỏ qua.");
                         }
                         else
                             puts("Đã ghi nhận câu trả lời.");
                         pending = NONE;
-                        if (submitted_round == round_id)
+                        if (submitted_game == game_id && submitted_round == round_id)
                             answer_open = 0;
+                        if (!started)
+                            show_lobby(player_count, is_host);
                     }
                 }
                 else
                 {
                     show_error(response);
-                    if ((pending == ANSWERING || pending == SKIPPING) && submitted_round == round_id &&
+                    if ((pending == ANSWERING || pending == SKIPPING) &&
+                        submitted_game == game_id && submitted_round == round_id &&
                         (strcmp(response, "409 ROUND_CLOSED") == 0 ||
                          strcmp(response, "409 ALREADY_ANSWERED") == 0))
                         answer_open = 0;
@@ -457,6 +475,7 @@ static int run_lobby(int client_socket)
             {
                 if (!send_all(client_socket, command))
                     return -1;
+                submitted_game = game_id;
                 submitted_round = round_id;
             }
         }
