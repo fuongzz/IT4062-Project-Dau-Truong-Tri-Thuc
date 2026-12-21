@@ -7,5 +7,6 @@
 /tests/test_protocol
 /tests/test_client
 /tests/test_server
+/tests/test_load
 *.dSYM/
 .DS_Store

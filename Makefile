@@ -12,6 +12,7 @@ endif
 SERVER = src/server
 CLIENT = src/client
 TESTS  = tests/test_client tests/test_accounts tests/test_server
+LOAD   = tests/test_load
 
 all: $(SERVER) $(CLIENT)
 
@@ -33,8 +34,19 @@ tests/test_server: tests/test_server.c src/server.c src/accounts.h src/questions
 test: $(TESTS)
 	@for t in $(TESTS); do echo "===== $$t"; ./$$t || exit 1; done
 
+$(LOAD): tests/test_load.c
+	$(CC) $(CFLAGS) -O2 -o $@ $<
+
+# Can server dang chay o mot thu muc rieng (co questions.txt), vd: cd ../load-run && ../<repo>/src/server
+test-load: $(LOAD)
+	./$(LOAD) setup 100
+	./$(LOAD) round
+	./$(LOAD) capacity 101
+	./$(LOAD) slow
+	./$(LOAD) partial
+
 clean:
-	rm -f $(SERVER) $(CLIENT) $(TESTS)
+	rm -f $(SERVER) $(CLIENT) $(TESTS) $(LOAD)
 	rm -rf src/*.dSYM tests/*.dSYM
 
-.PHONY: all test clean
+.PHONY: all test test-load clean
